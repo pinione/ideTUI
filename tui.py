@@ -224,24 +224,25 @@ def find_kubernetes_namespaces(repo_dir):
     return sorted(namespaces)
 
 def find_application_conf(repo_dir, namespace):
-    """Recursively searches under <repo_dir>/secrets/ for application.conf containing the namespace."""
-    secrets_dir = os.path.join(repo_dir, "secrets")
-    if not os.path.isdir(secrets_dir):
-        return None
-    for root, dirs, files in os.walk(secrets_dir):
-        if "application.conf" in files:
-            rel_path = os.path.relpath(root, secrets_dir)
-            if namespace in rel_path.split(os.sep):
-                return os.path.join(root, "application.conf")
+    """Searches all subdirectories for application.conf files that belong to the namespace."""
+    for root, _, files in os.walk(repo_dir):
+        if "application.conf" not in files:
+            continue
+        rel_path = os.path.relpath(root, repo_dir)
+        path_parts = rel_path.split(os.sep)
+        if namespace in path_parts:
+            return os.path.join(root, "application.conf")
     return None
 
 def find_smdp_yaml(repo_dir, namespace):
-    """Recursively searches under <repo_dir>/deployments/<namespace>/ for smdp.yaml."""
-    deployments_dir = os.path.join(repo_dir, "deployments", namespace)
-    if os.path.isdir(deployments_dir):
-        for root, dirs, files in os.walk(deployments_dir):
-            if "smdp.yaml" in files:
-                return os.path.join(root, "smdp.yaml")
+    """Searches all subdirectories for smdp.yaml files that belong to the namespace."""
+    for root, _, files in os.walk(repo_dir):
+        if "smdp.yaml" not in files:
+            continue
+        rel_path = os.path.relpath(root, repo_dir)
+        path_parts = rel_path.split(os.sep)
+        if namespace in path_parts:
+            return os.path.join(root, "smdp.yaml")
     return None
 
 def parse_smdp_yaml(conf_path):
