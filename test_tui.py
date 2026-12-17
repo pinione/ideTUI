@@ -120,3 +120,16 @@ class CassandraTests(unittest.TestCase):
     def test_missing_password(self):
         settings = tui.cassandra_settings('cassandra { username = demo password = ${?PASS} }', {})
         self.assertIn("Missing Cassandra password", tui.cassandra_command(settings))
+
+    def test_advance_auth_provider(self):
+        conf = '''cassandra {
+          advance {
+            auth-provider {
+              class = PlanText
+              username = "demo"
+              password = "fake"
+            }
+          }
+        }'''
+        self.assertEqual(tui.cassandra_settings(conf, {}),
+                         {"username": "demo", "password": "fake"})
