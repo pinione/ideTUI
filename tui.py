@@ -1,3 +1,4 @@
+import ipaddress
 import curses
 import configparser
 import os
@@ -352,6 +353,44 @@ def deployment_mysql_entries(repo_dir, namespace):
         yield f"{label}\n{command}"
 
 
+def first_contact_point(tokens, env):
+    """Select the first usable IP and optional native transport port."""
+    values = iter(tokens)
+    first = next(values, None)
+    if first != "[":
+        values = [first] if first else []
+    for token in values:
+        if token in ("]", "}"):
+            break
+        if token.startswith(("//", "#")) or token == ",":
+            continue
+        if token.startswith('"'):
+            value = json.loads(token)
+        elif token.startswith("${"):
+            value = str(env.get(token[2:-1].lstrip("?"), ""))
+        else:
+            value = token
+        for item in value.split(","):
+            address = item.strip()
+            port = None
+            if address.startswith("[") or address.count(":") == 1:
+                host, _, suffix = address.rpartition(":")
+                if address.endswith("]"):
+                    host = address
+                elif suffix.isascii() and suffix.isdigit() and len(suffix) <= 5 and 1 <= int(suffix) <= 65535:
+                    port = suffix
+                else:
+                    continue
+                address = host.strip("[]")
+            try:
+                ip = ipaddress.ip_address(address)
+            except ValueError:
+                continue
+            if not ip.is_loopback and not ip.is_unspecified:
+                return str(ip), port
+    return None
+
+
 def cassandra_settings(content, env):
     """Read scalar Cassandra settings, preserving nested blocks and substitutions."""
     aliases = {"hosts": "host", "host1": "host", "user": "username",
@@ -368,9 +407,10 @@ def cassandra_settings(content, env):
     # Consume strings and variable references as single tokens so their braces
     # never change the section depth.
     tokens = re.findall(
-        r'"(?:\\.|[^"\\])*"|\$\{[^}]*\}|//[^\n]*|#[^\n]*|[{}=:,]|[^\s{}=:,#"]+',
+        r'"(?:\\.|[^"\\])*"|\$\{[^}]*\}|//[^\n]*|#[^\n]*|\d+(?:\.\d+){3}:\d+|[{}=:,\[\]]|[^\s{}=:,\[\]#"]+',
         content)
     stack = []
+    contact_point = None
     for i, token in enumerate(tokens):
         if token == "{":
             j = i - 1
@@ -381,6 +421,9 @@ def cassandra_settings(content, env):
             stack.pop()
         elif token in ("=", ":") and 0 < i < len(tokens) - 1:
             path = ".".join(stack + [tokens[i-1].strip('"').lower()]).split(".")
+            if path[-3:] == ["datastax-java-driver", "basic", "contact-points"]:
+                contact_point = first_contact_point(tokens[i+1:], env)
+                continue
             key = aliases.get(path[-1], path[-1])
             driver_credentials = (
                 len(path) >= 4 and path[-4] == "datastax-java-driver"
@@ -401,7 +444,11 @@ def cassandra_settings(content, env):
                 value = raw
             if value is not None and value != "":
                 settings[key] = str(value)
-    if "host" in settings:
+    if contact_point:
+        settings["host"], port = contact_point
+        if port:
+            settings["port"] = port
+    elif "host" in settings:
         settings["host"] = settings["host"].split(",")[0].strip()
     return settings
 
@@ -411,7 +458,9 @@ def cassandra_command(settings):
     if missing:
         return ("Missing Cassandra " + ", ".join(missing) +
                 ". Check application.conf and smdp.yaml (valueFrom references are not resolved).")
-    args = ["cqlsh", settings.get("host", "localhost"), settings.get("port", "9042"),
+    if not settings.get("host") or settings["host"].lower() == "localhost":
+        return "Missing Cassandra host. Check datastax-java-driver.basic.contact-points in application.conf."
+    args = ["cqlsh", settings["host"], settings.get("port", "9042"),
             "-u", settings["username"], "-p", settings["password"]]
     if settings.get("keyspace"):
         args.extend(["-k", settings["keyspace"]])

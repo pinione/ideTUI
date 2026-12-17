@@ -153,6 +153,44 @@ class CassandraTests(unittest.TestCase):
                                  "cqlsh node1 9042 -u demo -p fake -k data")
 
 
+    def test_driver_contact_points(self):
+        conf = '''datastax-java-driver {
+          basic {
+            contact-points = [
+              # "10.0.0.99:9042"
+              "localhost:9042", "999.0.0.1:9042", "10.0.0.2:9142",
+              "10.0.0.3:9042"
+            ]
+          }
+          advanced.auth-provider { username = demo, password = fake }
+        }
+        cassandra { host = localhost, keyspace = data }'''
+        settings = tui.cassandra_settings(conf, {"CASSANDRA_HOST1": "old"})
+        self.assertEqual(tui.cassandra_command(settings),
+                         "cqlsh 10.0.0.2 9142 -u demo -p fake -k data")
+
+    def test_contact_point_formats(self):
+        for points, host, port in [
+            ('["10.1.0.1"]', "10.1.0.1", "9042"),
+            ('[10.1.0.2:9142]', "10.1.0.2", "9142"),
+            ('["[2001:db8::1]:9043"]', "2001:db8::1", "9043"),
+            ('[${NODE}]', "10.1.0.3", "9044"),
+        ]:
+            with self.subTest(points=points):
+                settings = tui.cassandra_settings("datastax-java-driver.basic.contact-points = " + points,
+                                                  {"NODE": "10.1.0.3:9044"})
+                self.assertEqual(settings["host"], host)
+                self.assertEqual(settings.get("port", "9042"), port)
+
+    def test_no_implicit_localhost(self):
+        env = {"CASSANDRA_USER": "demo", "CASSANDRA_PASSWD": "fake"}
+        conf = 'datastax-java-driver.basic.contact-points = ["127.0.0.1", "bad"]'
+        self.assertIn("Missing Cassandra host", tui.cassandra_command(tui.cassandra_settings(conf, env)))
+        env["CASSANDRA_HOST1"] = "node"
+        self.assertEqual(tui.cassandra_command(tui.cassandra_settings(conf, env)),
+                         "cqlsh node 9042 -u demo -p fake")
+
+
 class MysqlTests(unittest.TestCase):
     def test_deployment(self):
         with tempfile.TemporaryDirectory() as repo:
