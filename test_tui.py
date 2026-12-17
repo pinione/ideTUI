@@ -268,9 +268,29 @@ class DatabaseSessionTests(unittest.TestCase):
             self.assertIn("[1/2] Azure: $(id -un)@$(hostname) | SSH to ops@tools", marker)
             remote = shlex.split(hop)
             self.assertEqual(remote[:-1], ["HISTFILE=/dev/null", "exec", "ssh", "-tt", "ops@tools"])
-            marker, client = remote[-1].split("; ", 1)
-            self.assertIn("[2/2] DB tools: $(id -un)@$(hostname)", marker)
-            self.assertEqual(shlex.split(client), ["HISTFILE=/dev/null", "exec", *shlex.split(command)])
+            client = shlex.split(remote[-1])
+            self.assertEqual(client[:4], ["sh", "-c", tui.DB_TOOLS_SCRIPT, "db-session"])
+            self.assertEqual(client[4], "db" if command == mysql else "node")
+            self.assertEqual(client[5:], shlex.split(command))
+
+    def test_failed_client_stays_on_tools_host(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, script in [("mysql", "exit 1"), ("hostname", "echo tools"),
+                                 ("getent", 'test "$3" = known')]:
+                path = Path(tmp, name)
+                path.write_text("#!/bin/sh\n" + script + "\n")
+                path.chmod(0o700)
+            for host, result in [("unknown", "failed"), ("known", "succeeded")]:
+                proc = subprocess.run(
+                    ["sh", "-c", tui.DB_TOOLS_SCRIPT, "db-session", host, "mysql", "-pfake"],
+                    input="\n", text=True, capture_output=True,
+                    env=dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"]))
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn(f"Host lookup {result}", proc.stdout)
+                self.assertIn("Press Enter to disconnect", proc.stdout)
+                self.assertIn("@tools", proc.stdout)
+                self.assertNotIn("fake", proc.stdout)
 
     def test_missing_db_password(self):
         with self.assertRaisesRegex(ValueError, "Missing MySQL password"):

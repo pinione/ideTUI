@@ -662,6 +662,31 @@ def database_route(environment, environment_host, jump_hosts):
     return azure, target
 
 
+# Passed as a single script to the second host. All client arguments are data.
+DB_TOOLS_SCRIPT = """export HISTFILE=/dev/null
+db_host=$1
+shift
+here="$(id -un)@$(hostname)"
+printf '[2/2] DB tools: %s | starting %s | database host: %s\\n' "$here" "$1" "$db_host"
+"$@"
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    printf '%s exited with code %s on %s\\n' "$1" "$rc" "$here"
+    if command -v getent >/dev/null 2>&1; then
+        if getent ahosts -- "$db_host" >/dev/null; then
+            printf 'Host lookup succeeded on %s for %s\\n' "$here" "$db_host"
+        else
+            printf 'Host lookup failed on %s for %s\\n' "$here" "$db_host"
+        fi
+    else
+        echo 'Host lookup skipped: getent unavailable.'
+    fi
+    printf 'Press Enter to disconnect from %s...' "$here"
+    IFS= read -r answer
+fi
+exit "$rc" """
+
+
 def database_session(route, command):
     azure, target = route
     args = shlex.split(command)
@@ -671,12 +696,11 @@ def database_session(route, command):
         raise ValueError("Missing MySQL password. Check the database configuration.")
     if args[0] == "cqlsh" and (len(args) < 7 or args[5] != "-p" or not args[6]):
         raise ValueError("Missing Cassandra password. Check the database configuration.")
-    # Replace each remote shell with its interactive process. Keep stdin on the TTY.
+    # Only the tools host runs the client. The Azure shell ends with exec ssh.
     prefix = "HISTFILE=/dev/null exec "
-    # Expand identity on each host independently, never in the local shell.
     identity = '$(id -un)@$(hostname)'
-    client = (f'echo "[2/2] DB tools: {identity} | starting {args[0]}"; '
-              + prefix + shlex.join(args))
+    db_host = args[2] if args[0] == "mysql" else args[1]
+    client = shlex.join(["sh", "-c", DB_TOOLS_SCRIPT, "db-session", db_host, *args])
     remote = (f'echo "[1/2] Azure: {identity} | SSH to {target}"; '
               + prefix + shlex.join(["ssh", "-tt", target, client]))
     return [*azure, "--", "-tt", remote]
