@@ -54,3 +54,42 @@ class RepositoryTests(unittest.TestCase):
             envs, warnings = tui.load_config()
         self.assertIn("bad", warnings[0])
         self.assertEqual(envs["app"][0][0], "dev")
+
+
+class AzureTests(unittest.TestCase):
+    @patch("subprocess.run")
+    def test_transport(self, run):
+        run.return_value.stdout = "pods\n"
+        self.assertEqual(tui.run_kubectl("10.0.0.1", "my ctx", "dev", "get", "pods"), "pods")
+        self.assertEqual(run.call_args.args[0], [
+            "az", "ssh", "vm", "--ip", "10.0.0.1", "--",
+            "kubectl --context 'my ctx' -n dev get pods"])
+
+    @patch("tui.run_az", return_value="10.0.0.1")
+    def test_address(self, az):
+        self.assertEqual(tui.resolve_jump_host("user@10.0.0.2", {}), "10.0.0.2")
+        az.assert_not_called()
+        hosts = {"jump1": ("sub", "rg", "vm1", "region", "")}
+        self.assertEqual(tui.resolve_jump_host("jump1", hosts), "10.0.0.1")
+        self.assertIn("vm1", az.call_args.args)
+
+    @patch("tui.display_text")
+    @patch("tui.get_user_input", return_value="2")
+    @patch("tui.select_option", return_value="api")
+    @patch("tui.run_az", return_value="api")
+    def test_actions(self, az, select, read, display):
+        for action, command in [
+            ("show pods", "get pods --no-headers"),
+            ("show deployments", "get deploy -o wide"),
+            ("show logs", "logs api"),
+            ("describe pod", "describe pod api"),
+            ("scale deployments", "scale deployment api --replicas=2"),
+        ]:
+            tui.kubernetes_action(None, action, "10.0.0.1", None, "dev")
+            az.assert_called_with("ssh", "vm", "--ip", "10.0.0.1", "--",
+                                  "kubectl -n dev " + command)
+
+    @patch("subprocess.run", side_effect=subprocess.CalledProcessError(1, ["az"], stderr="login required"))
+    def test_failure(self, run):
+        with self.assertRaisesRegex(RuntimeError, "login required"):
+            tui.run_kubectl("10.0.0.1", None, "dev", "get", "pods")

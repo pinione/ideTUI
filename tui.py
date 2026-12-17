@@ -4,7 +4,7 @@ import os
 import subprocess
 import re
 import yaml  # Requires PyYAML installed
-import socket
+import shlex
 import json
 import textwrap
 from collections import defaultdict
@@ -289,41 +289,71 @@ def parse_smdp_yaml(conf_path):
     except Exception:
         return {}
 
-def is_jumphost_available(jumphost):
-    """
-    Checks if the jumphost (using only the IP if in 'name@IP' format) is reachable on port 22.
-    """
-    if "@" in jumphost:
-        host = jumphost.split("@")[-1]
+def run_az(*args):
+    try:
+        result = subprocess.run(["az", *args], check=True, capture_output=True,
+                                text=True, errors="replace")
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or "").strip() or (exc.stdout or "").strip()
+        raise RuntimeError(f"Azure CLI error (exit {exc.returncode})\n{detail}") from None
+    except OSError as exc:
+        raise RuntimeError(f"Cannot run Azure CLI: {exc}") from None
+    return result.stdout.strip()
+
+
+def resolve_jump_host(key, jump_hosts):
+    if key not in jump_hosts:
+        return key.rsplit("@", 1)[-1]
+    subscription, group, name, _, _ = jump_hosts[key]
+    addresses = run_az("vm", "show", "--show-details", "--subscription", subscription,
+                       "--resource-group", group, "--name", name,
+                       "--query", "publicIps || privateIps", "-o", "tsv")
+    if not addresses or addresses == "None":
+        raise RuntimeError(f"No IP address found for VM {name}.")
+    return addresses.split(",")[0].strip()
+
+
+def run_kubectl(host, context, namespace, *args):
+    command = ["kubectl"]
+    if context:
+        command.extend(["--context", context])
+    command.extend(["-n", namespace, *args])
+    return run_az("ssh", "vm", "--ip", host, "--", shlex.join(command))
+
+
+def kubernetes_action(stdscr, action, host, context, namespace):
+    def execute(*args):
+        return run_kubectl(host, context, namespace, *args)
+
+    if action == "show pods":
+        output = execute("get", "pods", "--no-headers") or "No pods found."
+    elif action == "show deployments":
+        output = execute("get", "deploy", "-o", "wide") or "No deployments found."
     else:
-        host = jumphost
-    try:
-        s = socket.create_connection((host, 22), timeout=5)
-        s.close()
-        return True
-    except Exception:
-        return False
+        scaling = action == "scale deployments"
+        resource = "deployment" if scaling else "pod"
+        listing = execute("get", resource, "-o", "custom-columns=NAME:.metadata.name", "--no-headers")
+        names = [name for name in listing.splitlines() if name.strip()]
+        if not names:
+            display_text(stdscr, action, f"No {resource}s found.")
+            return
+        selected = select_option(stdscr, f"select a {resource}", names, str.lower,
+                                 include_back=True, search_enabled=True)
+        if selected == "Go Back":
+            return
+        if scaling:
+            replicas = get_user_input(stdscr, "enter desired number of replicas: ").strip()
+            if not replicas.isdecimal():
+                display_text(stdscr, action, "Enter a non-negative integer.")
+                return
+            output = execute("scale", "deployment", selected, f"--replicas={replicas}")
+        elif action == "show logs":
+            output = execute("logs", selected)
+        else:
+            output = execute("describe", "pod", selected)
+        action = f"{action}: {selected}"
+    display_text(stdscr, action, output)
 
-def connect_and_run_kubectl(jumphost, context, namespace, command):
-    """SSH to jumphost and run a kubectl command in the given namespace."""
-    context_cmd = f"--context {context} " if context else ""
-    kubectl_cmd = f"kubectl {context_cmd}-n {namespace} {command}"
-    ssh_command = f"ssh {jumphost} '{kubectl_cmd}'"
-    try:
-        subprocess.run(ssh_command, shell=True, check=True)
-    except subprocess.CalledProcessError as e:
-        print(f"⚠️ Failed to execute command: {e}")
-
-def run_kubectl_get_pods(jumphost, context, namespace):
-    """SSH to jumphost and run 'kubectl get pods --no-headers'."""
-    context_cmd = f"--context {context} " if context else ""
-    kubectl_cmd = f"kubectl {context_cmd}-n {namespace} get pods --no-headers"
-    ssh_command = f"ssh {jumphost} '{kubectl_cmd}'"
-    try:
-        result = subprocess.run(ssh_command, shell=True, check=True, text=True, stdout=subprocess.PIPE)
-        return ssh_command, result.stdout.strip()
-    except subprocess.CalledProcessError:
-        return ssh_command, ""
 
 def get_user_input(stdscr, prompt):
     """Prompts the user for input and returns the entered string."""
@@ -526,11 +556,7 @@ def main(stdscr):
                 display_text(stdscr, "Namespace scan",
                              f"Git succeeded in {repo_dir}. No Kubernetes Namespace definitions found in YAML files.")
                 break
-            if jumphost_key in jump_hosts:
-                jump_ip = get_external_ip()  # For simplicity, using external ip as fallback
-                jumphost = jump_ip if jump_ip else jumphost_key
-            else:
-                jumphost = jumphost_key
+            jumphost = None
 
             while True:
                 selected_namespace = select_option(
@@ -564,98 +590,13 @@ def main(stdscr):
                         )
                         if action == "Go Back":
                             break
-                        if not is_jumphost_available(jumphost):
-                            display_text(stdscr, "jumphost unavailable", 
-                                           f"the jumphost {jumphost} is not reachable on port 22.\nplease ensure ssh is available.")
-                            continue
-                        if action == "show pods":
-                            cmd_executed, output = run_kubectl_get_pods(jumphost, context, selected_namespace)
-                            if not output:
-                                output = "no pods found or error executing command."
-                            display_text(stdscr, "kubectl get pods output", f"command: {cmd_executed}\n\noutput:\n{output}")
-                        elif action == "show logs":
-                            cmd_executed, pods_output = run_kubectl_get_pods(jumphost, context, selected_namespace)
-                            pods = [line.split()[0] for line in pods_output.splitlines() if line.split()]
-                            if not pods:
-                                display_text(stdscr, "show logs", "no pods found.")
-                                continue
-                            selected_pod = select_option(
-                                stdscr,
-                                "select a pod for logs",
-                                pods,
-                                lambda e: e.lower(),
-                                include_back=True,
-                                search_enabled=True
-                            )
-                            if selected_pod == "Go Back":
-                                continue
-                            ssh_cmd = f"ssh {jumphost} 'kubectl " + (f"--context {context} " if context else "") + f"-n {selected_namespace} logs {selected_pod}'"
-                            try:
-                                result = subprocess.run(ssh_cmd, shell=True, check=True, text=True, stdout=subprocess.PIPE)
-                                logs_output = result.stdout.strip()
-                            except subprocess.CalledProcessError as e:
-                                logs_output = f"error retrieving logs: {e}"
-                            display_text(stdscr, f"logs for pod: {selected_pod}", f"command: {ssh_cmd}\n\nlogs:\n{logs_output}")
-                        elif action == "describe pod":
-                            cmd_executed, pods_output = run_kubectl_get_pods(jumphost, context, selected_namespace)
-                            pods = [line.split()[0] for line in pods_output.splitlines() if line.split()]
-                            if not pods:
-                                display_text(stdscr, "describe pod", "no pods found.")
-                                continue
-                            selected_pod = select_option(
-                                stdscr,
-                                "select a pod to describe",
-                                pods,
-                                lambda e: e.lower(),
-                                include_back=True,
-                                search_enabled=True
-                            )
-                            if selected_pod == "Go Back":
-                                continue
-                            ssh_cmd = f"ssh {jumphost} 'kubectl " + (f"--context {context} " if context else "") + f"-n {selected_namespace} describe pod {selected_pod}'"
-                            try:
-                                result = subprocess.run(ssh_cmd, shell=True, check=True, text=True, stdout=subprocess.PIPE)
-                                describe_output = result.stdout.strip()
-                            except subprocess.CalledProcessError as e:
-                                describe_output = f"error retrieving description: {e}"
-                            display_text(stdscr, f"describe pod: {selected_pod}", f"command: {ssh_cmd}\n\noutput:\n{describe_output}")
-                        elif action == "show deployments":
-                            ssh_cmd = f"ssh {jumphost} 'kubectl " + (f"--context {context} " if context else "") + f"-n {selected_namespace} get deploy -o wide'"
-                            try:
-                                result = subprocess.run(ssh_cmd, shell=True, check=True, text=True, stdout=subprocess.PIPE)
-                                deploys_output = result.stdout.strip()
-                            except subprocess.CalledProcessError as e:
-                                deploys_output = f"error retrieving deployments: {e}"
-                            display_text(stdscr, f"deployments in '{selected_namespace}'", f"command: {ssh_cmd}\n\noutput:\n{deploys_output}")
-                        elif action == "scale deployments":
-                            ssh_cmd = f"ssh {jumphost} 'kubectl " + (f"--context {context} " if context else "") + f"-n {selected_namespace} get deploy --no-headers'"
-                            try:
-                                result = subprocess.run(ssh_cmd, shell=True, check=True, text=True, stdout=subprocess.PIPE)
-                                deploys_output = result.stdout.strip()
-                            except subprocess.CalledProcessError as e:
-                                deploys_output = f"error retrieving deployments: {e}"
-                            deploy_names = [line.split()[0] for line in deploys_output.splitlines() if line.split()]
-                            if not deploy_names:
-                                display_text(stdscr, "scale deployments", "no deployments found.")
-                                continue
-                            selected_deploy = select_option(
-                                stdscr,
-                                "select a deployment to scale",
-                                deploy_names,
-                                lambda e: e.lower(),
-                                include_back=True,
-                                search_enabled=True
-                            )
-                            if selected_deploy == "Go Back":
-                                continue
-                            replicas = get_user_input(stdscr, "enter desired number of replicas: ")
-                            ssh_cmd_scale = f"ssh {jumphost} 'kubectl " + (f"--context {context} " if context else "") + f"-n {selected_namespace} scale deployment {selected_deploy} --replicas={replicas}'"
-                            try:
-                                result = subprocess.run(ssh_cmd_scale, shell=True, check=True, text=True, stdout=subprocess.PIPE)
-                                scale_output = result.stdout.strip()
-                            except subprocess.CalledProcessError as e:
-                                scale_output = f"error scaling deployment: {e}"
-                            display_text(stdscr, f"scale deployment: {selected_deploy}", f"command: {ssh_cmd_scale}\n\noutput:\n{scale_output}")
+                        try:
+                            if not jumphost:
+                                jumphost = resolve_jump_host(jumphost_key, jump_hosts)
+                            kubernetes_action(stdscr, action, jumphost, context, selected_namespace)
+                        except RuntimeError as exc:
+                            jumphost = None
+                            display_text(stdscr, "Kubernetes error", str(exc))
                 elif selected_option == "mariadb":
                     conf_path = find_application_conf(repo_dir, selected_namespace)
                     if not conf_path:
