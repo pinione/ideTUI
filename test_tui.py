@@ -241,14 +241,20 @@ class DatabaseSessionTests(unittest.TestCase):
     def test_routes(self):
         with tempfile.TemporaryDirectory() as repo:
             path = Path(repo, "config.ini")
-            path.write_text("[db-ssh]\nApp prod = ops@tools\n")
+            path.write_text("[jump-hosts-db]\nApp prod = me@10.0.0.2\n[db-ssh]\nApp prod = ops@tools\n")
             with patch.object(tui, "CONFIG_FILE", str(path)):
-                route = tui.database_route("App prod", "10.0.0.1", [], {})
+                route = tui.database_route("App prod", "10.0.0.1", {})
                 self.assertEqual(route, (["az", "ssh", "vm", "--ip", "10.0.0.1"], "ops@tools"))
-                route = tui.database_route("App prod", "10.0.0.1", [("App prod", "me@10.0.0.2")], {})
-                self.assertEqual(route[0][-3:], ["10.0.0.2", "--local-user", "me"])
+                hosts = {"jump1": ("sub", "rg", "vm", "region", "")}
+                with patch("tui.run_az", return_value="10.0.0.3"):
+                    route = tui.database_route("App prod", "jump1", hosts)
+                    self.assertEqual(route[0], tui.azure_login_command("jump1", hosts))
+                    self.assertEqual(route[0][-1], "10.0.0.3")
+                with patch("tui.run_az", side_effect=RuntimeError("VM unavailable")):
+                    with self.assertRaisesRegex(RuntimeError, "First hop"):
+                        tui.database_route("App prod", "jump1", hosts)
                 with self.assertRaisesRegex(RuntimeError, "db-ssh"):
-                    tui.database_route("App dev", "10.0.0.1", [], {})
+                    tui.database_route("App dev", "10.0.0.1", {})
 
     def test_interactive_clients(self):
         import shlex

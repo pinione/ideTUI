@@ -599,21 +599,23 @@ def login_menu(stdscr, title, environments, jump_hosts, db_hosts):
                              include_back=True, search_enabled=True)
     if selected == "Go Back":
         return
-    target = selected[1]
-    user, _, host = target.rpartition("@")
-    if not host or any(c.isspace() for c in target):
-        display_text(stdscr, title, "Invalid target in config.ini. Expected an IP or jump host key.")
-        return
     try:
-        address = resolve_jump_host(host.lower() if host.lower() in jump_hosts else host, jump_hosts)
+        command = azure_login_command(selected[1], jump_hosts, local_user=database)
     except RuntimeError as exc:
         display_text(stdscr, title, str(exc))
         return
-    command = ["az", "ssh", "vm", "--ip", address]
-    if database and user:
-        command.extend(["--local-user", user])
-
     interactive_session(stdscr, command)
+
+
+def azure_login_command(target, jump_hosts, *, local_user=False):
+    user, _, host = target.rpartition("@")
+    if not host or any(c.isspace() for c in target):
+        raise RuntimeError("Invalid target in config.ini. Expected an IP or jump host key.")
+    address = resolve_jump_host(host.lower() if host.lower() in jump_hosts else host, jump_hosts)
+    command = ["az", "ssh", "vm", "--ip", address]
+    if local_user and user:
+        command.extend(["--local-user", user])
+    return command
 
 
 def interactive_session(stdscr, command):
@@ -632,21 +634,20 @@ def interactive_session(stdscr, command):
         stdscr.refresh()
 
 
-def database_route(environment, default_host, db_hosts, jump_hosts):
+def database_route(environment, environment_host, jump_hosts):
     config = configparser.ConfigParser(interpolation=None)
     config.read(CONFIG_FILE)
     target = config.get("db-ssh", environment, fallback="").strip()
     if not re.fullmatch(r"(?:[\w.][\w.-]*@)?[\w][\w.-]*", target):
-        raise RuntimeError(f"Configure the second SSH host in config.ini:\n[db-ssh]\n{environment} = user@db-tools")
-    azure = dict((name.casefold(), host) for name, host in db_hosts).get(environment.casefold())
-    user, _, host = (azure or default_host).rpartition("@")
-    if not host or any(c.isspace() for c in host):
-        raise RuntimeError("Invalid Azure jump host in config.ini")
-    address = resolve_jump_host(host.lower() if host.lower() in jump_hosts else host, jump_hosts)
-    command = ["az", "ssh", "vm", "--ip", address]
-    if azure and user:
-        command.extend(["--local-user", user])
-    return command, target
+        reason = "Invalid SSH target" if target else "Missing SSH target"
+        raise RuntimeError(
+            f"Second hop: {reason} in {os.path.abspath(CONFIG_FILE)}.\n"
+            f"Expected entry (without the ssh command):\n[db-ssh]\n{environment} = user@db-tools")
+    try:
+        azure = azure_login_command(environment_host, jump_hosts)
+    except RuntimeError as exc:
+        raise RuntimeError(f"First hop: Azure jump host for {environment}.\n{exc}") from exc
+    return azure, target
 
 
 def database_session(route, command):
@@ -664,7 +665,7 @@ def database_session(route, command):
     return [*azure, "--", "-t", remote]
 
 
-def database_menu(stdscr, environment, default_host, db_hosts, jump_hosts, entries):
+def database_menu(stdscr, environment, environment_host, jump_hosts, entries):
     choices = [(label, cmd) for label, cmd in entries if cmd.startswith(("mysql ", "cqlsh "))]
     while True:
         actions = ["show commands"] + (["connect"] if choices else [])
@@ -680,7 +681,7 @@ def database_menu(stdscr, environment, default_host, db_hosts, jump_hosts, entri
         if selected == "Go Back":
             continue
         try:
-            route = database_route(environment, default_host, db_hosts, jump_hosts)
+            route = database_route(environment, environment_host, jump_hosts)
             interactive_session(stdscr, database_session(route, selected[1]))
         except (RuntimeError, ValueError) as exc:
             display_text(stdscr, "Database connection error", str(exc))
@@ -894,7 +895,7 @@ def main(stdscr):
                         paths = ", ".join(os.path.relpath(p, repo_dir) for p in (conf_path, smdp_path) if p)
                         entries.append((f"Cassandra / {paths}", cassandra_cmd))
                     database_menu(stdscr, f"{selected_main} {selected_env_type}", jumphost_key,
-                                  db_hosts, jump_hosts, entries)
+                                  jump_hosts, entries)
             # End of Namespace Selection loop.
             break  # Go back to main menu after finishing one environment type selection.
         # End of environment type loop.

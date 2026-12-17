@@ -52,8 +52,8 @@ For an existing `MyApp, prod` environment, add this section to config.ini:
 MyApp prod = dbadmin@db-tools.internal
 ```
 
-The first hop uses Azure SSH to the environment's jump host. A matching
-`MyApp prod` entry in `[jump-hosts-db]` overrides that Azure host.
+The first hop always uses the fourth field of the selected `[environments]` entry,
+just like **jumphost**. Only the standalone **jumphost DB** menu reads `[jump-hosts-db]`.
 The second hop uses regular SSH from that VM to the configured tools host.
 Configure SSH access on the Azure VM and install mysql or cqlsh on the tools host.
 The tools host needs network access to the database. Leave database passwords
