@@ -624,7 +624,7 @@ def interactive_session(stdscr, command, *, database=False):
     try:
         try:
             if database:
-                print("[1/3] Connecting to Azure jump host...", flush=True)
+                print("Connecting to the database through Azure SSH...", flush=True)
             result = subprocess.run(command, check=True)
             if not database:
                 return
@@ -671,20 +671,11 @@ def database_session(route, command):
         raise ValueError("Missing MySQL password. Check the database configuration.")
     if args[0] == "cqlsh" and (len(args) < 7 or args[5] != "-p" or not args[6]):
         raise ValueError("Missing Cassandra password. Check the database configuration.")
-    # Scope history settings to the two non-interactive remote shells.
-    no_history = "export HISTFILE=/dev/null; "
-    # Each marker runs on the host that actually reached that stage.
-    client = (
-        no_history + f"echo '[3/3] DB tools host reached. Starting {args[0]}...'; "
-        f"{shlex.join(args)}; "
-        f'rc=$?; echo "{args[0]} exit code: $rc"; exit "$rc"'
-    )
-    remote = (
-        no_history + f"echo '[2/3] Azure jump host reached. Connecting to {target}...'; "
-        + shlex.join(["ssh", "-t", target, client])
-        + '; rc=$?; echo "Second SSH exit code: $rc"; exit "$rc"'
-    )
-    return [*azure, "--", "-t", remote]
+    # Replace each remote shell with its interactive process. Keep stdin on the TTY.
+    prefix = "HISTFILE=/dev/null exec "
+    client = prefix + shlex.join(args)
+    remote = prefix + shlex.join(["ssh", "-tt", target, client])
+    return [*azure, "--", "-tt", remote]
 
 
 def database_menu(stdscr, environment, environment_host, jump_hosts, entries):

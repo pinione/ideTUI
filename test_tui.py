@@ -263,13 +263,10 @@ class DatabaseSessionTests(unittest.TestCase):
         cql = tui.cassandra_command(dict(host="node", username="demo", password="fake", keyspace="data"))
         for command in (mysql, cql):
             session = tui.database_session(route, command)
-            self.assertEqual(session[:-1], route[0] + ["--", "-t"])
-            self.assertTrue(session[-1].startswith("export HISTFILE=/dev/null; "))
-            remote = shlex.split(session[-1].split("; ", 2)[2].rsplit("; rc=", 1)[0])
-            self.assertEqual(remote[:3], ["ssh", "-t", "ops@tools"])
-            self.assertTrue(remote[3].startswith("export HISTFILE=/dev/null; "))
-            client = remote[3].split("; ", 2)[2].rsplit("; rc=", 1)[0]
-            self.assertEqual(shlex.split(client), shlex.split(command))
+            self.assertEqual(session[:-1], route[0] + ["--", "-tt"])
+            remote = shlex.split(session[-1])
+            self.assertEqual(remote[:-1], ["HISTFILE=/dev/null", "exec", "ssh", "-tt", "ops@tools"])
+            self.assertEqual(shlex.split(remote[-1]), ["HISTFILE=/dev/null", "exec", *shlex.split(command)])
 
     def test_missing_db_password(self):
         with self.assertRaisesRegex(ValueError, "Missing MySQL password"):
