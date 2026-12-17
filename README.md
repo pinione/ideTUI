@@ -42,7 +42,10 @@ Shared tools = jump1
 
 Select a namespace, then **databases**. **show commands** displays the generated
 commands including passwords. **connect** lists usable clients by source.
-The client prompts for the database password. Exit the client to return to the menu.
+**connect** passes the configured password to mysql or cqlsh automatically.
+Both remote shells set HISTFILE to /dev/null before running the next command.
+Passwords in arguments can still appear in process listings and command logs.
+Exit the client and press Enter to return to the menu.
 
 Use the application name and environment type separated by a space as the key.
 For an existing `MyApp, prod` environment, add this section to config.ini:

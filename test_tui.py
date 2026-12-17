@@ -261,17 +261,19 @@ class DatabaseSessionTests(unittest.TestCase):
         route = (["az", "ssh", "vm", "--ip", "10.0.0.1"], "ops@tools")
         mysql = tui.mysql_command("db", 3306, "demo", "fake '$pw", "my db", require_tls=True)
         cql = tui.cassandra_command(dict(host="node", username="demo", password="fake", keyspace="data"))
-        for command, expected in [
-            (mysql, ["mysql", "-h", "db", "-P", "3306", "-u", "demo", "-p",
-                     "--ssl-mode=REQUIRED", "-D", "my db"]),
-            (cql, ["cqlsh", "node", "9042", "-u", "demo", "-k", "data"]),
-        ]:
+        for command in (mysql, cql):
             session = tui.database_session(route, command)
-            self.assertNotIn("fake", str(session))
             self.assertEqual(session[:-1], route[0] + ["--", "-t"])
-            remote = shlex.split(session[-1].split("; ", 1)[1].rsplit("; rc=", 1)[0])
+            self.assertTrue(session[-1].startswith("export HISTFILE=/dev/null; "))
+            remote = shlex.split(session[-1].split("; ", 2)[2].rsplit("; rc=", 1)[0])
             self.assertEqual(remote[:3], ["ssh", "-t", "ops@tools"])
-            self.assertEqual(shlex.split(remote[3].split("; ", 1)[1].rsplit("; rc=", 1)[0]), expected)
+            self.assertTrue(remote[3].startswith("export HISTFILE=/dev/null; "))
+            client = remote[3].split("; ", 2)[2].rsplit("; rc=", 1)[0]
+            self.assertEqual(shlex.split(client), shlex.split(command))
+
+    def test_missing_db_password(self):
+        with self.assertRaisesRegex(ValueError, "Missing MySQL password"):
+            tui.database_session(([], "tools"), tui.mysql_command("db", 3306, "demo", "", "data"))
 
     @patch("tui.curses")
     @patch("builtins.print")
