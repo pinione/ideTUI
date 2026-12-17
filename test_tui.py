@@ -195,3 +195,12 @@ spec:
     def test_existing_mysql_settings(self):
         self.assertEqual(tui.mysql_command("db", "3306", "user", "fake", "reporting"),
                          "mysql -h db -P 3306 -u user -pfake -D reporting")
+
+    def test_r2dbc_urls(self):
+        for prefix in ("r2dbcs:pool:", "r2dbc:pool:", "r2dbcs:", "r2dbc:"):
+            with self.subTest(prefix=prefix):
+                env = dict(DB_URL=prefix + "mysql://db:3307/orders?maxSize=20",
+                           DB_USERNAME="demo", DB_PASSWORD="fake")
+                tls = " --ssl-mode=REQUIRED" if prefix.startswith("r2dbcs:") else ""
+                self.assertEqual(tui.deployment_mysql_command(env),
+                                 f"mysql -h db -P 3307 -u demo -pfake{tls} -D orders")

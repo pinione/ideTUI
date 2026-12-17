@@ -290,8 +290,10 @@ def parse_smdp_yaml(conf_path):
     except Exception:
         return {}
 
-def mysql_command(host, port, username, password, database):
+def mysql_command(host, port, username, password, database, *, require_tls=False):
     args = ["mysql", "-h", str(host), "-P", str(port), "-u", str(username), f"-p{password}"]
+    if require_tls:
+        args.append("--ssl-mode=REQUIRED")
     if database:
         args.extend(["-D", str(database)])
     return shlex.join(args)
@@ -303,17 +305,18 @@ def deployment_mysql_command(env):
     if missing:
         return "Missing or indirect values (valueFrom): " + ", ".join(missing)
     url = str(env["DB_URL"]).strip()
-    if url.startswith("jdbc:"):
-        url = url[5:]
+    require_tls = url.lower().startswith("r2dbcs:")
+    url = re.sub(r"^(?:jdbc:|r2dbcs?:(?:pool:)?)(?=(?:mysql|mariadb)://)", "",
+                 url, flags=re.IGNORECASE)
     try:
         parts = urlsplit(url if "://" in url else "//" + url)
         if parts.scheme not in ("", "mysql", "mariadb") or not parts.hostname:
             raise ValueError
         port = parts.port or 3306
     except ValueError:
-        return "Invalid DB_URL. Expected [jdbc:]mysql://host[:port]/database"
+        return "Invalid DB_URL. Expected mysql://host[:port]/database with optional jdbc:, r2dbc: or r2dbcs:pool: prefix"
     return mysql_command(parts.hostname, port, env["DB_USERNAME"], env["DB_PASSWORD"],
-                         unquote(parts.path.lstrip("/")))
+                         unquote(parts.path.lstrip("/")), require_tls=require_tls)
 
 
 def deployment_mysql_entries(repo_dir, namespace):
