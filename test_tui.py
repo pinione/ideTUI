@@ -269,6 +269,20 @@ class DatabaseSessionTests(unittest.TestCase):
             session = tui.database_session(route, command)
             self.assertNotIn("fake", str(session))
             self.assertEqual(session[:-1], route[0] + ["--", "-t"])
-            remote = shlex.split(session[-1])
+            remote = shlex.split(session[-1].split("; ", 1)[1].rsplit("; rc=", 1)[0])
             self.assertEqual(remote[:3], ["ssh", "-t", "ops@tools"])
-            self.assertEqual(shlex.split(remote[3]), expected)
+            self.assertEqual(shlex.split(remote[3].split("; ", 1)[1].rsplit("; rc=", 1)[0]), expected)
+
+    @patch("tui.curses")
+    @patch("builtins.print")
+    @patch("builtins.input")
+    @patch("tui.subprocess.run")
+    def test_database_pause_before_redraw(self, run, prompt, output, curses):
+        for error in (None, subprocess.CalledProcessError(255, ["az"]), KeyboardInterrupt()):
+            run.side_effect = error
+            prompt.side_effect = lambda _: curses.reset_prog_mode.assert_not_called()
+            tui.interactive_session(curses.window, ["az"], database=True)
+            prompt.assert_called_once()
+            curses.reset_prog_mode.assert_called_once()
+            prompt.reset_mock()
+            curses.reset_mock()

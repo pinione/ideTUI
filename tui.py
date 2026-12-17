@@ -618,15 +618,27 @@ def azure_login_command(target, jump_hosts, *, local_user=False):
     return command
 
 
-def interactive_session(stdscr, command):
+def interactive_session(stdscr, command, *, database=False):
     curses.def_prog_mode()
     curses.endwin()
     try:
-        subprocess.run(command, check=True)
-    except (OSError, subprocess.CalledProcessError) as exc:
-        print(f"Login failed: {exc}")
+        try:
+            if database:
+                print("[1/3] Connecting to Azure jump host...", flush=True)
+            result = subprocess.run(command, check=True)
+            if not database:
+                return
+            print(f"\nAzure SSH exited with code {result.returncode}.")
+        except subprocess.CalledProcessError as exc:
+            print(f"\nSSH session exited with code {exc.returncode}.")
+        except OSError as exc:
+            print(f"Cannot start SSH session: {exc}")
+        except KeyboardInterrupt:
+            if not database:
+                return
+            print("\nDatabase session interrupted.")
         input("Press Enter to return to the menu...")
-    except KeyboardInterrupt:
+    except (EOFError, KeyboardInterrupt):
         pass
     finally:
         curses.reset_prog_mode()
@@ -661,7 +673,17 @@ def database_session(route, command):
         del args[5:7]
     else:
         raise ValueError("Unsupported database client")
-    remote = shlex.join(["ssh", "-t", target, shlex.join(args)])
+    # Each marker runs on the host that actually reached that stage.
+    client = (
+        f"echo '[3/3] DB tools host reached. Starting {args[0]}...'; "
+        f"{shlex.join(args)}; "
+        f'rc=$?; echo "{args[0]} exit code: $rc"; exit "$rc"'
+    )
+    remote = (
+        f"echo '[2/3] Azure jump host reached. Connecting to {target}...'; "
+        + shlex.join(["ssh", "-t", target, client])
+        + '; rc=$?; echo "Second SSH exit code: $rc"; exit "$rc"'
+    )
     return [*azure, "--", "-t", remote]
 
 
@@ -682,7 +704,7 @@ def database_menu(stdscr, environment, environment_host, jump_hosts, entries):
             continue
         try:
             route = database_route(environment, environment_host, jump_hosts)
-            interactive_session(stdscr, database_session(route, selected[1]))
+            interactive_session(stdscr, database_session(route, selected[1]), database=True)
         except (RuntimeError, ValueError) as exc:
             display_text(stdscr, "Database connection error", str(exc))
 
