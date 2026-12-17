@@ -264,9 +264,13 @@ class DatabaseSessionTests(unittest.TestCase):
         for command in (mysql, cql):
             session = tui.database_session(route, command)
             self.assertEqual(session[:-1], route[0] + ["--", "-tt"])
-            remote = shlex.split(session[-1])
+            marker, hop = session[-1].split("; ", 1)
+            self.assertIn("[1/2] Azure: $(id -un)@$(hostname) | SSH to ops@tools", marker)
+            remote = shlex.split(hop)
             self.assertEqual(remote[:-1], ["HISTFILE=/dev/null", "exec", "ssh", "-tt", "ops@tools"])
-            self.assertEqual(shlex.split(remote[-1]), ["HISTFILE=/dev/null", "exec", *shlex.split(command)])
+            marker, client = remote[-1].split("; ", 1)
+            self.assertIn("[2/2] DB tools: $(id -un)@$(hostname)", marker)
+            self.assertEqual(shlex.split(client), ["HISTFILE=/dev/null", "exec", *shlex.split(command)])
 
     def test_missing_db_password(self):
         with self.assertRaisesRegex(ValueError, "Missing MySQL password"):

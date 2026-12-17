@@ -673,8 +673,12 @@ def database_session(route, command):
         raise ValueError("Missing Cassandra password. Check the database configuration.")
     # Replace each remote shell with its interactive process. Keep stdin on the TTY.
     prefix = "HISTFILE=/dev/null exec "
-    client = prefix + shlex.join(args)
-    remote = prefix + shlex.join(["ssh", "-tt", target, client])
+    # Expand identity on each host independently, never in the local shell.
+    identity = '$(id -un)@$(hostname)'
+    client = (f'echo "[2/2] DB tools: {identity} | starting {args[0]}"; '
+              + prefix + shlex.join(args))
+    remote = (f'echo "[1/2] Azure: {identity} | SSH to {target}"; '
+              + prefix + shlex.join(["ssh", "-tt", target, client]))
     return [*azure, "--", "-tt", remote]
 
 
