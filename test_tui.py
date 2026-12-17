@@ -133,3 +133,21 @@ class CassandraTests(unittest.TestCase):
         }'''
         self.assertEqual(tui.cassandra_settings(conf, {}),
                          {"username": "demo", "password": "fake"})
+
+    def test_datastax_credentials_with_separate_cassandra_settings(self):
+        for section in ("advance", "advanced"):
+            with self.subTest(section=section):
+                conf = '''cassandra { hosts = "node1,node2", keyspace = data }
+                datastax-java-driver {
+                  SECTION {
+                    auth-provider {
+                      class = PlanText
+                      username = "demo"
+                      password = "fake"
+                    }
+                    other { username = "unrelated" }
+                  }
+                }'''.replace("SECTION", section)
+                settings = tui.cassandra_settings(conf, {})
+                self.assertEqual(tui.cassandra_command(settings),
+                                 "cqlsh node1 9042 -u demo -p fake -k data")

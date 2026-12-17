@@ -318,9 +318,15 @@ def cassandra_settings(content, env):
             stack.pop()
         elif token in ("=", ":") and 0 < i < len(tokens) - 1:
             path = ".".join(stack + [tokens[i-1].strip('"').lower()]).split(".")
-            if "cassandra" not in path[:-1]:
-                continue
             key = aliases.get(path[-1], path[-1])
+            driver_credentials = (
+                len(path) >= 4 and path[-4] == "datastax-java-driver"
+                and path[-3] in ("advance", "advanced")
+                and path[-2] == "auth-provider"
+                and key in ("username", "password")
+            )
+            if "cassandra" not in path[:-1] and not driver_credentials:
+                continue
             raw = tokens[i+1]
             if key not in fields or raw.startswith(("{", "#", "//")):
                 continue
