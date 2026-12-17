@@ -269,9 +269,10 @@ class DatabaseSessionTests(unittest.TestCase):
             remote = shlex.split(hop)
             self.assertEqual(remote[:-1], ["HISTFILE=/dev/null", "exec", "ssh", "-tt", "ops@tools"])
             client = shlex.split(remote[-1])
-            self.assertEqual(client[:4], ["sh", "-c", tui.DB_TOOLS_SCRIPT, "db-session"])
-            self.assertEqual(client[4], "db" if command == mysql else "node")
-            self.assertEqual(client[5:], shlex.split(command))
+            self.assertEqual(client[:6], ["HISTFILE=/dev/null", "exec", "${SHELL:-/bin/sh}",
+                                         "-ilc", tui.DB_TOOLS_SCRIPT, "db-session"])
+            self.assertEqual(client[6], "db" if command == mysql else "node")
+            self.assertEqual(client[7:], shlex.split(command))
 
     def test_failed_client_stays_on_tools_host(self):
         import os
@@ -309,3 +310,15 @@ class DatabaseSessionTests(unittest.TestCase):
             curses.reset_prog_mode.assert_called_once()
             prompt.reset_mock()
             curses.reset_mock()
+
+    def test_mysql_alias_from_interactive_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp, "bashrc")
+            profile.write_text("alias mysql=profile_client\n"
+                               "profile_client() { echo profile-ready; }\n")
+            result = subprocess.run(
+                ["bash", "--noprofile", "--rcfile", str(profile), "-ic",
+                 tui.DB_TOOLS_SCRIPT, "db-session", "localhost", "mysql", "--version"],
+                input="", text=True, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("profile-ready", result.stdout)

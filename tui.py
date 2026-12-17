@@ -664,14 +664,23 @@ def database_route(environment, environment_host, jump_hosts):
 
 # Passed as a single script to the second host. All client arguments are data.
 DB_TOOLS_SCRIPT = """export HISTFILE=/dev/null
+set +x
+if [ -n "${BASH_VERSION:-}" ]; then set +o history; fi
 db_host=$1
 shift
 here="$(id -un)@$(hostname)"
 printf '[2/2] DB tools: %s | starting %s | database host: %s\\n' "$here" "$1" "$db_host"
-"$@"
+# Literal client names allow aliases from the login profile to expand.
+db_client=$1
+shift
+case "$db_client" in
+    mysql) mysql "$@" ;;
+    cqlsh) cqlsh "$@" ;;
+    *) exit 127 ;;
+esac
 rc=$?
 if [ "$rc" -ne 0 ]; then
-    printf '%s exited with code %s on %s\\n' "$1" "$rc" "$here"
+    printf '%s exited with code %s on %s\\n' "$db_client" "$rc" "$here"
     if command -v getent >/dev/null 2>&1; then
         if getent ahosts -- "$db_host" >/dev/null; then
             printf 'Host lookup succeeded on %s for %s\\n' "$here" "$db_host"
@@ -700,7 +709,9 @@ def database_session(route, command):
     prefix = "HISTFILE=/dev/null exec "
     identity = '$(id -un)@$(hostname)'
     db_host = args[2] if args[0] == "mysql" else args[1]
-    client = shlex.join(["sh", "-c", DB_TOOLS_SCRIPT, "db-session", db_host, *args])
+    # Expand SHELL only after SSH authenticates on the tools host.
+    client = ('HISTFILE=/dev/null exec "${SHELL:-/bin/sh}" -ilc '
+              + shlex.join([DB_TOOLS_SCRIPT, "db-session", db_host, *args]))
     remote = (f'echo "[1/2] Azure: {identity} | SSH to {target}"; '
               + prefix + shlex.join(["ssh", "-tt", target, client]))
     return [*azure, "--", "-tt", remote]
