@@ -4,7 +4,6 @@ import os
 import subprocess
 import re
 import yaml  # Requires PyYAML installed
-import urllib.parse
 import socket
 import json
 import textwrap
@@ -22,28 +21,32 @@ def safe_addstr(win, y, x, string, attr=curses.A_NORMAL):
 
 def strip_credentials(url):
     """Strips username and password from a URL."""
-    parts = urllib.parse.urlsplit(url)
-    netloc = parts.hostname or ""
-    if parts.port:
-        netloc += f":{parts.port}"
-    return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    if "://" not in url:
+        return url
+    url = re.split(r"[?#]", url, maxsplit=1)[0]
+    return re.sub(r"^(\w+://)[^/\s]*@", r"\1", url)
 
 def load_config():
     """
     Loads the [environments] section.
     Each line must have: env name, env type, git repo, jumphost, kubectl context (optional)
     """
-    config = configparser.ConfigParser()
+    config = configparser.ConfigParser(interpolation=None)
     config.read(CONFIG_FILE)
+    warnings = []
     environments = defaultdict(list)
     if "environments" in config:
         for key, value in config["environments"].items():
             parts = [p.strip() for p in value.split(",")]
-            if len(parts) >= 4:
+            if len(parts) < 4 or not all(parts[:4]):
+                warnings.append(f"Warning: skipped [environments] {key}. Expected name, type, git repo, jump host[, context].")
+            else:
                 env_name, env_type, git_repo, jumphost = parts[:4]
                 context = parts[4] if len(parts) >= 5 and parts[4] != "" else None
                 environments[env_name].append((env_type, git_repo, jumphost, context))
-    return environments
+    else:
+        warnings.append("Warning: missing config file or [environments] section.")
+    return environments, warnings
 
 def load_jump_hosts():
     """
@@ -51,7 +54,7 @@ def load_jump_hosts():
     Each jump host is defined with: subscription, resourcegroup, vm name, localization, description.
     Returns a dictionary mapping jump host key to a tuple.
     """
-    config = configparser.ConfigParser()
+    config = configparser.ConfigParser(interpolation=None)
     config.read(CONFIG_FILE)
     jump_hosts = {}
     if "jump-hosts" in config:
@@ -186,22 +189,44 @@ def select_option(stdscr, title, options, get_label, include_back=False, include
             scroll_pos = 0
 
 def clone_or_pull_repo(env_name, env_type, git_repo):
-    """Clones or pulls the repository (output suppressed)."""
+    """Stop before scanning if Git fails or the checkout belongs to another repo."""
     env_dir = os.path.join(BASE_DIR, f"{env_name}_{env_type}")
-    os.makedirs(BASE_DIR, exist_ok=True)
+    operation = "prepare directory"
+    details = f"Repository: {strip_credentials(git_repo)}\nDirectory: {env_dir}"
+
+    def git(*args):
+        return subprocess.run(
+            ["git", *args], check=True, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, errors="replace",
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        ).stdout
+
     try:
+        os.makedirs(BASE_DIR, exist_ok=True)
         if os.path.exists(env_dir):
-            subprocess.run(["git", "-C", env_dir, "pull"],
-                           stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL,
-                           text=True)
+            if not os.path.exists(os.path.join(env_dir, ".git")):
+                raise RuntimeError(f"Error: destination exists without .git.\n{details}")
+            operation = "config --get remote.origin.url"
+            origin = git("-C", env_dir, "config", "--get", "remote.origin.url").strip()
+            if strip_credentials(origin) != strip_credentials(git_repo):
+                raise RuntimeError(
+                    f"Error: existing origin differs from config.ini. Pull skipped.\n"
+                    f"{details}\nExisting origin: {strip_credentials(origin)}"
+                )
+            operation = "pull"
+            git("-C", env_dir, "pull")
         else:
-            subprocess.run(["git", "clone", git_repo, env_dir],
-                           stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL,
-                           text=True)
-    except subprocess.CalledProcessError:
-        pass
+            operation = "clone"
+            git("clone", "--", git_repo, env_dir)
+    except subprocess.CalledProcessError as exc:
+        output = exc.stdout or "No output from Git."
+        output = re.sub(r"(\w+://)[^/\s]*@", r"\1", output)
+        output = re.sub(r"(\w+://[^\s?#]+)[?#][^\s]*", r"\1", output)
+        raise RuntimeError(
+            f"Error: git {operation} failed (exit {exc.returncode}).\n{details}\n\n{output}"
+        ) from None
+    except OSError as exc:
+        raise RuntimeError(f"Error during {operation}: {exc}\n{details}") from None
     return env_dir
 
 def find_kubernetes_namespaces(repo_dir):
@@ -435,8 +460,16 @@ def main(stdscr):
     curses.init_pair(2, curses.COLOR_YELLOW, curses.COLOR_BLACK)
     curses.init_pair(3, curses.COLOR_GREEN, curses.COLOR_BLACK)
 
-    environments = load_config()
-    jump_hosts = load_jump_hosts()
+    try:
+        environments, warnings = load_config()
+        jump_hosts = load_jump_hosts()
+    except (configparser.Error, UnicodeError) as exc:
+        line = getattr(exc, "lineno", None)
+        display_text(stdscr, "Configuration error",
+                     f"{os.path.abspath(CONFIG_FILE)}: {type(exc).__name__}, line {line or 'unknown'}")
+        return
+    if warnings:
+        display_text(stdscr, os.path.abspath(CONFIG_FILE), "\n".join(warnings))
 
     env_list = list(environments.keys())
     divider = "--------------------"
@@ -480,23 +513,25 @@ def main(stdscr):
             if selected_env_type_tuple == "Go Back":
                 break
             selected_env_type, selected_git_repo, jumphost_key, context = selected_env_type_tuple
+            stdscr.clear()
+            safe_addstr(stdscr, 2, 2, "cloning or pulling repository...", curses.A_BOLD)
+            stdscr.refresh()
+            try:
+                repo_dir = clone_or_pull_repo(selected_main, selected_env_type, selected_git_repo)
+            except RuntimeError as exc:
+                display_text(stdscr, "Repository error", str(exc))
+                continue
+            namespaces = find_kubernetes_namespaces(repo_dir)
+            if not namespaces:
+                display_text(stdscr, "Namespace scan",
+                             f"Git succeeded in {repo_dir}. No Kubernetes Namespace definitions found in YAML files.")
+                break
             if jumphost_key in jump_hosts:
                 jump_ip = get_external_ip()  # For simplicity, using external ip as fallback
                 jumphost = jump_ip if jump_ip else jumphost_key
             else:
                 jumphost = jumphost_key
 
-            stdscr.clear()
-            safe_addstr(stdscr, 2, 2, "cloning or pulling repository...", curses.A_BOLD)
-            stdscr.refresh()
-            repo_dir = clone_or_pull_repo(selected_main, selected_env_type, selected_git_repo)
-            namespaces = find_kubernetes_namespaces(repo_dir)
-            if not namespaces:
-                stdscr.clear()
-                safe_addstr(stdscr, 2, 2, "no kubernetes namespaces found in repo.", curses.A_BOLD)
-                stdscr.refresh()
-                stdscr.getch()
-                break
             while True:
                 selected_namespace = select_option(
                     stdscr,
