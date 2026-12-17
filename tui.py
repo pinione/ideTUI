@@ -568,6 +568,61 @@ def display_text(stdscr, title, text):
         else:
             break
 
+def load_db_hosts():
+    config = configparser.ConfigParser(interpolation=None)
+    config.optionxform = str  # Preserve display names.
+    config.read(CONFIG_FILE)
+    return list(config.items("jump-hosts-db")) if config.has_section("jump-hosts-db") else []
+
+
+def login_menu(stdscr, title, environments, jump_hosts, db_hosts):
+    database = title == "jumphost DB"
+    if database:
+        choices = db_hosts
+    else:
+        choices = [(f"{name} / {kind}", target)
+                   for name, entries in environments.items()
+                   for kind, _, target, _ in entries]
+    if not choices:
+        hint = ("[jump-hosts-db]\nMyApp prod = 10.0.0.20" if database else
+                "[environments]\nenv1 = MyApp, prod, repo, jump1")
+        display_text(stdscr, title, f"No hosts configured. Example for config.ini:\n{hint}")
+        return
+
+    selected = select_option(stdscr, title, choices,
+                             lambda item: item if isinstance(item, str) else f"{item[0]} ({item[1]})",
+                             include_back=True, search_enabled=True)
+    if selected == "Go Back":
+        return
+    target = selected[1]
+    user, _, host = target.rpartition("@")
+    if not host or any(c.isspace() for c in target):
+        display_text(stdscr, title, "Invalid target in config.ini. Expected an IP or jump host key.")
+        return
+    try:
+        address = resolve_jump_host(host.lower() if host.lower() in jump_hosts else host, jump_hosts)
+    except RuntimeError as exc:
+        display_text(stdscr, title, str(exc))
+        return
+    command = ["az", "ssh", "vm", "--ip", address]
+    if database and user:
+        command.extend(["--local-user", user])
+
+    curses.def_prog_mode()
+    curses.endwin()
+    try:
+        subprocess.run(command, check=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f"Login failed: {exc}")
+        input("Press Enter to return to the menu...")
+    except KeyboardInterrupt:
+        pass
+    finally:
+        curses.reset_prog_mode()
+        stdscr.clear()
+        stdscr.refresh()
+
+
 def az_login(stdscr):
     """
     Suspends curses mode and runs 'az login --use-device-code' interactively.
@@ -617,6 +672,7 @@ def main(stdscr):
     try:
         environments, warnings = load_config()
         jump_hosts = load_jump_hosts()
+        db_hosts = load_db_hosts()
     except (configparser.Error, UnicodeError) as exc:
         line = getattr(exc, "lineno", None)
         display_text(stdscr, "Configuration error",
@@ -627,13 +683,16 @@ def main(stdscr):
 
     env_list = list(environments.keys())
     divider = "--------------------"
-    # Main menu now includes "jumphost jit", "az login", and "az account list"
-    main_menu = env_list + [divider, "jumphost jit", "az login", "az account list"]
+    main_menu = env_list + [divider, "jumphost", "jumphost DB", "jumphost jit",
+                            "az login", "az account list"]
 
     while True:
         selected_main = select_option(stdscr, "select environment", main_menu, lambda e: e, include_exit=True, skip_items=[divider])
         if selected_main == "Exit":
             return
+        elif selected_main in ("jumphost", "jumphost DB"):
+            login_menu(stdscr, selected_main, environments, jump_hosts, db_hosts)
+            continue
         elif selected_main == "jumphost jit":
             jump_keys = list(jump_hosts.keys())
             selected_jump = select_option(stdscr, "select jump host", jump_keys,

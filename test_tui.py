@@ -204,3 +204,34 @@ spec:
                 tls = " --ssl-mode=REQUIRED" if prefix.startswith("r2dbcs:") else ""
                 self.assertEqual(tui.deployment_mysql_command(env),
                                  f"mysql -h db -P 3307 -u demo -pfake{tls} -D orders")
+
+
+@patch("tui.curses")
+@patch("tui.subprocess.run")
+@patch("tui.select_option")
+class LoginTests(unittest.TestCase):
+    def test_environment(self, select, run, curses):
+        select.side_effect = lambda screen, title, choices, *args, **kwargs: choices[0]
+        tui.login_menu(curses.window, "jumphost", {"App": [("prod", "repo", "10.0.0.1", None)]}, {}, [])
+        self.assertEqual(select.call_args.args[2], [("App / prod", "10.0.0.1")])
+        run.assert_called_once_with(["az", "ssh", "vm", "--ip", "10.0.0.1"], check=True)
+        curses.reset_prog_mode.assert_called_once()
+
+    def test_database(self, select, run, curses):
+        with tempfile.TemporaryDirectory() as repo:
+            config = Path(repo, "config.ini")
+            config.write_text("[jump-hosts-db]\nApp prod = admin@10.0.0.2\n")
+            with patch.object(tui, "CONFIG_FILE", str(config)):
+                hosts = tui.load_db_hosts()
+        self.assertEqual(hosts, [("App prod", "admin@10.0.0.2")])
+        select.return_value = hosts[0]
+        run.side_effect = KeyboardInterrupt
+        tui.login_menu(curses.window, "jumphost DB", {}, {}, hosts)
+        run.assert_called_once_with(["az", "ssh", "vm", "--ip", "10.0.0.2",
+                                     "--local-user", "admin"], check=True)
+        curses.reset_prog_mode.assert_called_once()
+
+    def test_back(self, select, run, curses):
+        select.return_value = "Go Back"
+        tui.login_menu(curses.window, "jumphost DB", {}, {}, [("App", "jump1")])
+        run.assert_not_called()
