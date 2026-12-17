@@ -235,3 +235,34 @@ class LoginTests(unittest.TestCase):
         select.return_value = "Go Back"
         tui.login_menu(curses.window, "jumphost DB", {}, {}, [("App", "jump1")])
         run.assert_not_called()
+
+
+class DatabaseSessionTests(unittest.TestCase):
+    def test_routes(self):
+        with tempfile.TemporaryDirectory() as repo:
+            path = Path(repo, "config.ini")
+            path.write_text("[db-ssh]\nApp prod = ops@tools\n")
+            with patch.object(tui, "CONFIG_FILE", str(path)):
+                route = tui.database_route("App prod", "10.0.0.1", [], {})
+                self.assertEqual(route, (["az", "ssh", "vm", "--ip", "10.0.0.1"], "ops@tools"))
+                route = tui.database_route("App prod", "10.0.0.1", [("App prod", "me@10.0.0.2")], {})
+                self.assertEqual(route[0][-3:], ["10.0.0.2", "--local-user", "me"])
+                with self.assertRaisesRegex(RuntimeError, "db-ssh"):
+                    tui.database_route("App dev", "10.0.0.1", [], {})
+
+    def test_interactive_clients(self):
+        import shlex
+        route = (["az", "ssh", "vm", "--ip", "10.0.0.1"], "ops@tools")
+        mysql = tui.mysql_command("db", 3306, "demo", "fake '$pw", "my db", require_tls=True)
+        cql = tui.cassandra_command(dict(host="node", username="demo", password="fake", keyspace="data"))
+        for command, expected in [
+            (mysql, ["mysql", "-h", "db", "-P", "3306", "-u", "demo", "-p",
+                     "--ssl-mode=REQUIRED", "-D", "my db"]),
+            (cql, ["cqlsh", "node", "9042", "-u", "demo", "-k", "data"]),
+        ]:
+            session = tui.database_session(route, command)
+            self.assertNotIn("fake", str(session))
+            self.assertEqual(session[:-1], route[0] + ["--", "-t"])
+            remote = shlex.split(session[-1])
+            self.assertEqual(remote[:3], ["ssh", "-t", "ops@tools"])
+            self.assertEqual(shlex.split(remote[3]), expected)

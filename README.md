@@ -28,3 +28,24 @@ MyApp prod = 10.0.0.20
 MyApp preprod = dbadmin@10.0.0.21
 Shared tools = jump1
 ```
+
+## Database sessions
+
+Select a namespace, then **databases**. **show commands** displays the generated
+commands including passwords. **connect** lists usable clients by source.
+The client prompts for the database password. Exit the client to return to the menu.
+
+Use the application name and environment type separated by a space as the key.
+For an existing `MyApp, prod` environment, add this section to config.ini:
+
+```ini
+[db-ssh]
+MyApp prod = dbadmin@db-tools.internal
+```
+
+The first hop uses Azure SSH to the environment's jump host. A matching
+`MyApp prod` entry in `[jump-hosts-db]` overrides that Azure host.
+The second hop uses regular SSH from that VM to the configured tools host.
+Configure SSH access on the Azure VM and install mysql or cqlsh on the tools host.
+The tools host needs network access to the database. Leave database passwords
+out of config.ini. The main **jumphost DB** menu still opens only the Azure session.
