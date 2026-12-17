@@ -662,43 +662,47 @@ def database_route(environment, environment_host, jump_hosts):
     return azure, target
 
 
-# Passed as a single script to the second host. All client arguments are data.
-DB_TOOLS_SCRIPT = """export HISTFILE=/dev/null
-set +x
-if [ -n "${BASH_VERSION:-}" ]; then set +o history; fi
-db_host=$1
-shift
-here="$(id -un)@$(hostname)"
-printf '[2/2] DB tools: %s | starting %s | database host: %s\\n' "$here" "$1" "$db_host"
-# Literal client names allow aliases from the login profile to expand.
-db_client=$1
-shift
+# Keep the SSH argument on one line. Verbose SSH output may echo continuation
+# lines of a multi-line command, including arguments after the script.
+DB_TOOLS_SCRIPT = " ".join(r"""
+export HISTFILE=/dev/null;
+set +x;
+if [ -n "${BASH_VERSION:-}" ]; then set +o history; fi;
+db_host=$1;
+shift;
+here="$(id -un)@$(hostname)";
+printf '[2/2] DB tools: %s | starting %s | database host: %s\n' "$here" "$1" "$db_host";
+db_client=$1;
+shift;
 case "$db_client" in
     mysql) mysql "$@" ;;
     cqlsh) cqlsh "$@" ;;
     *) exit 127 ;;
-esac
-rc=$?
+esac;
+rc=$?;
 if [ "$rc" -ne 0 ]; then
-    printf '%s exited with code %s on %s\\n' "$db_client" "$rc" "$here"
+    printf '%s exited with code %s on %s\n' "$db_client" "$rc" "$here";
     if command -v getent >/dev/null 2>&1; then
         if getent ahosts -- "$db_host" >/dev/null; then
-            printf 'Host lookup succeeded on %s for %s\\n' "$here" "$db_host"
+            printf 'Host lookup succeeded on %s for %s\n' "$here" "$db_host";
         else
-            printf 'Host lookup failed on %s for %s\\n' "$here" "$db_host"
-        fi
+            printf 'Host lookup failed on %s for %s\n' "$here" "$db_host";
+        fi;
     else
-        echo 'Host lookup skipped: getent unavailable.'
-    fi
-    printf 'Press Enter to disconnect from %s...' "$here"
-    IFS= read -r answer
-fi
-exit "$rc" """
+        echo 'Host lookup skipped: getent unavailable.';
+    fi;
+    printf 'Press Enter to disconnect from %s...' "$here";
+    IFS= read -r answer;
+fi;
+exit "$rc"
+""".strip().splitlines())
 
 
 def database_session(route, command):
     azure, target = route
     args = shlex.split(command)
+    if any("\n" in arg or "\r" in arg for arg in args):
+        raise ValueError("Database arguments cannot contain line breaks.")
     if not args or args[0] not in ("mysql", "cqlsh"):
         raise ValueError("Unsupported database client")
     if args[0] == "mysql" and (len(args) < 8 or not args[7].startswith("-p") or args[7] == "-p"):

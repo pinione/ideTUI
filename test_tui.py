@@ -263,6 +263,7 @@ class DatabaseSessionTests(unittest.TestCase):
         cql = tui.cassandra_command(dict(host="node", username="demo", password="fake", keyspace="data"))
         for command in (mysql, cql):
             session = tui.database_session(route, command)
+            self.assertEqual(len(session[-1].splitlines()), 1)
             self.assertEqual(session[:-1], route[0] + ["--", "-tt"])
             marker, hop = session[-1].split("; ", 1)
             self.assertIn("[1/2] Azure: $(id -un)@$(hostname) | SSH to ops@tools", marker)
@@ -292,6 +293,11 @@ class DatabaseSessionTests(unittest.TestCase):
                 self.assertIn("Press Enter to disconnect", proc.stdout)
                 self.assertIn("@tools", proc.stdout)
                 self.assertNotIn("fake", proc.stdout)
+
+    def test_reject_multiline_credentials(self):
+        command = tui.mysql_command("db", 3306, "demo", "fake\nsecret", "orders")
+        with self.assertRaisesRegex(ValueError, "line breaks"):
+            tui.database_session(([], "tools"), command)
 
     def test_missing_db_password(self):
         with self.assertRaisesRegex(ValueError, "Missing MySQL password"):
