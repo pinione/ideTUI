@@ -48,12 +48,19 @@ Passwords in arguments can still appear in process listings and command logs.
 Exit the client and press Enter to return to the menu.
 
 Use the application name and environment type separated by a space as the key.
-For an existing `MyApp, prod` environment, add this section to config.ini:
+For separate MySQL/MariaDB and Cassandra tools hosts, add these sections to config.ini:
 
 ```ini
-[db-ssh]
-MyApp prod = dbadmin@db-tools.internal
+[db-ssh-mysql]
+MyApp prod = dbadmin@mysql-tools.internal
+
+[db-ssh-cassandra]
+MyApp prod = cassadmin@cassandra-tools.internal
 ```
+
+If the selected client has no entry for that environment, the existing
+`[db-ssh]` entry for the same environment is used. You can keep a shared
+default and override only Cassandra.
 
 The first hop always uses the fourth field of the selected `[environments]` entry,
 just like **jumphost**. Only the standalone **jumphost DB** menu reads `[jump-hosts-db]`.

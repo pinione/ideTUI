@@ -243,18 +243,33 @@ class DatabaseSessionTests(unittest.TestCase):
             path = Path(repo, "config.ini")
             path.write_text("[jump-hosts-db]\nApp prod = me@10.0.0.2\n[db-ssh]\nApp prod = ops@tools\n")
             with patch.object(tui, "CONFIG_FILE", str(path)):
-                route = tui.database_route("App prod", "10.0.0.1", {})
+                route = tui.database_route("App prod", "10.0.0.1", {}, "mysql")
                 self.assertEqual(route, (["az", "ssh", "vm", "--ip", "10.0.0.1"], "ops@tools"))
                 hosts = {"jump1": ("sub", "rg", "vm", "region", "")}
                 with patch("tui.run_az", return_value="10.0.0.3"):
-                    route = tui.database_route("App prod", "jump1", hosts)
+                    route = tui.database_route("App prod", "jump1", hosts, "mysql")
                     self.assertEqual(route[0], tui.azure_login_command("jump1", hosts))
                     self.assertEqual(route[0][-1], "10.0.0.3")
                 with patch("tui.run_az", side_effect=RuntimeError("VM unavailable")):
                     with self.assertRaisesRegex(RuntimeError, "First hop"):
-                        tui.database_route("App prod", "jump1", hosts)
+                        tui.database_route("App prod", "jump1", hosts, "mysql")
                 with self.assertRaisesRegex(RuntimeError, "db-ssh"):
-                    tui.database_route("App dev", "10.0.0.1", {})
+                    tui.database_route("App dev", "10.0.0.1", {}, "mysql")
+
+    def test_database_specific_hosts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "config.ini")
+            path.write_text("[db-ssh]\nApp prod = shared\nApp dev = shared-dev\n"
+                            "[db-ssh-mysql]\nApp prod = sql@mysql-tools\n"
+                            "[db-ssh-cassandra]\nApp prod = cass@cql-tools\nApp dev = cass@dev\n")
+            with patch.object(tui, "CONFIG_FILE", str(path)):
+                for env, client, target in [
+                    ("prod", "mysql", "sql@mysql-tools"), ("prod", "cqlsh", "cass@cql-tools"),
+                    ("dev", "mysql", "shared-dev"), ("dev", "cqlsh", "cass@dev"),
+                ]:
+                    azure, host = tui.database_route("App " + env, "10.0.0.1", {}, client)
+                    self.assertEqual(azure, ["az", "ssh", "vm", "--ip", "10.0.0.1"])
+                    self.assertEqual(host, target)
 
     def test_interactive_clients(self):
         import shlex

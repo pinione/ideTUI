@@ -646,15 +646,18 @@ def interactive_session(stdscr, command, *, database=False):
         stdscr.refresh()
 
 
-def database_route(environment, environment_host, jump_hosts):
+def database_route(environment, environment_host, jump_hosts, client):
     config = configparser.ConfigParser(interpolation=None)
     config.read(CONFIG_FILE)
-    target = config.get("db-ssh", environment, fallback="").strip()
+    section = {"mysql": "db-ssh-mysql", "cqlsh": "db-ssh-cassandra"}[client]
+    if not config.has_option(section, environment) and config.has_option("db-ssh", environment):
+        section = "db-ssh"
+    target = config.get(section, environment, fallback="").strip()
     if not re.fullmatch(r"(?:[\w.][\w.-]*@)?[\w][\w.-]*", target):
         reason = "Invalid SSH target" if target else "Missing SSH target"
         raise RuntimeError(
             f"Second hop: {reason} in {os.path.abspath(CONFIG_FILE)}.\n"
-            f"Expected entry (without the ssh command):\n[db-ssh]\n{environment} = user@db-tools")
+            f"Expected entry (without the ssh command):\n[{section}]\n{environment} = user@db-tools")
     try:
         azure = azure_login_command(environment_host, jump_hosts)
     except RuntimeError as exc:
@@ -737,7 +740,8 @@ def database_menu(stdscr, environment, environment_host, jump_hosts, entries):
         if selected == "Go Back":
             continue
         try:
-            route = database_route(environment, environment_host, jump_hosts)
+            client = selected[1].split(maxsplit=1)[0]
+            route = database_route(environment, environment_host, jump_hosts, client)
             interactive_session(stdscr, database_session(route, selected[1]), database=True)
         except (RuntimeError, ValueError) as exc:
             display_text(stdscr, "Database connection error", str(exc))
