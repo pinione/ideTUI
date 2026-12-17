@@ -151,3 +151,47 @@ class CassandraTests(unittest.TestCase):
                 settings = tui.cassandra_settings(conf, {})
                 self.assertEqual(tui.cassandra_command(settings),
                                  "cqlsh node1 9042 -u demo -p fake -k data")
+
+
+class MysqlTests(unittest.TestCase):
+    def test_deployment(self):
+        with tempfile.TemporaryDirectory() as repo:
+            path = Path(repo, "dev", "app", "deployment.yaml")
+            path.parent.mkdir(parents=True)
+            path.write_text("""kind: Service
+---
+kind: Deployment
+spec:
+  template:
+    spec:
+      containers:
+        - name: sidecar
+          env:
+            - {name: DB_USERNAME, value: wrong}
+        - name: api
+          env:
+            - name: DB_URL
+              value: jdbc:mysql://db:3307/orders?useSSL=true
+            - {name: DB_USERNAME, value: demo}
+            - {name: DB_PASSWORD, value: 'fake $pw'}
+""")
+            self.assertEqual(list(tui.deployment_mysql_entries(repo, "dev")),
+                             [f"{path} (api)\nmysql -h db -P 3307 -u demo '-pfake $pw' -D orders"])
+            self.assertEqual(list(tui.deployment_mysql_entries(repo, "prod")), [])
+            path.write_text(path.read_text().replace("kind: Deployment",
+                            "kind: Deployment\nmetadata: {namespace: prod}"))
+            self.assertEqual(list(tui.deployment_mysql_entries(repo, "dev")), [])
+            self.assertEqual(len(list(tui.deployment_mysql_entries(repo, "prod"))), 1)
+
+    def test_urls_and_missing_credentials(self):
+        env = dict(DB_USERNAME="demo", DB_PASSWORD="fake")
+        for url in ("mysql://db/orders", "jdbc:mariadb://db/orders", "db/orders"):
+            self.assertEqual(tui.deployment_mysql_command(dict(env, DB_URL=url)),
+                             "mysql -h db -P 3306 -u demo -pfake -D orders")
+        self.assertIn("Invalid DB_URL", tui.deployment_mysql_command(dict(env, DB_URL="mysql://db:bad")))
+        env.update(DB_URL="mysql://db", DB_PASSWORD=None)
+        self.assertIn("DB_PASSWORD", tui.deployment_mysql_command(env))
+
+    def test_existing_mysql_settings(self):
+        self.assertEqual(tui.mysql_command("db", "3306", "user", "fake", "reporting"),
+                         "mysql -h db -P 3306 -u user -pfake -D reporting")

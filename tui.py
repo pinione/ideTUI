@@ -5,6 +5,7 @@ import subprocess
 import re
 import yaml  # Requires PyYAML installed
 import shlex
+from urllib.parse import unquote, urlsplit
 import json
 import textwrap
 from collections import defaultdict
@@ -288,6 +289,60 @@ def parse_smdp_yaml(conf_path):
         return env_dict
     except Exception:
         return {}
+
+def mysql_command(host, port, username, password, database):
+    args = ["mysql", "-h", str(host), "-P", str(port), "-u", str(username), f"-p{password}"]
+    if database:
+        args.extend(["-D", str(database)])
+    return shlex.join(args)
+
+
+def deployment_mysql_command(env):
+    missing = [key for key in ("DB_URL", "DB_USERNAME", "DB_PASSWORD")
+               if env.get(key) in (None, "")]
+    if missing:
+        return "Missing or indirect values (valueFrom): " + ", ".join(missing)
+    url = str(env["DB_URL"]).strip()
+    if url.startswith("jdbc:"):
+        url = url[5:]
+    try:
+        parts = urlsplit(url if "://" in url else "//" + url)
+        if parts.scheme not in ("", "mysql", "mariadb") or not parts.hostname:
+            raise ValueError
+        port = parts.port or 3306
+    except ValueError:
+        return "Invalid DB_URL. Expected [jdbc:]mysql://host[:port]/database"
+    return mysql_command(parts.hostname, port, env["DB_USERNAME"], env["DB_PASSWORD"],
+                         unquote(parts.path.lstrip("/")))
+
+
+def deployment_mysql_entries(repo_dir, namespace):
+    """Keep each container's credentials together, including multi-document manifests."""
+    for root, _, files in os.walk(repo_dir):
+        for filename in sorted(set(files) & {"deployment.yaml", "deployment.yml"}):
+            path = os.path.join(root, filename)
+            in_namespace = namespace in os.path.relpath(root, repo_dir).split(os.sep)
+            try:
+                with open(path, encoding="utf-8") as stream:
+                    for doc in yaml.safe_load_all(stream):
+                        if not isinstance(doc, dict) or doc.get("kind", "Deployment") != "Deployment":
+                            continue
+                        metadata = doc.get("metadata") or {}
+                        ns = metadata.get("namespace")
+                        if (ns and ns != namespace) or (not ns and not in_namespace):
+                            continue
+                        containers = doc.get("spec", {}).get("template", {}).get("spec", {}).get("containers", [])
+                        for container in containers:
+                            env = {item["name"]: item.get("value") for item in container.get("env") or []
+                                   if isinstance(item, dict) and "name" in item}
+                            if "DB_URL" not in env:
+                                continue
+                            label = container.get("name", "container")
+                            yield f"{path} ({label})\n{deployment_mysql_command(env)}"
+            except (OSError, yaml.YAMLError, UnicodeError, AttributeError, TypeError):
+                if in_namespace:
+                    yield f"Cannot read deployment configuration: {path}"
+
 
 def cassandra_settings(content, env):
     """Read scalar Cassandra settings, preserving nested blocks and substitutions."""
@@ -669,7 +724,7 @@ def main(stdscr):
                     env_dict = parse_smdp_yaml(smdp_path) if smdp_path else {}
                     content = ""
                     if not conf_path:
-                        if smdp_path:
+                        if any(k in env_dict for k in ("DB_HOST", "DB_USER", "DB_PASSWD", "DB_NAME")):
                             reporting = {
                                 "host": env_dict.get("DB_HOST", "localhost"),
                                 "port": env_dict.get("DB_PORT", "3306"),
@@ -677,12 +732,9 @@ def main(stdscr):
                                 "password": env_dict.get("DB_PASSWD", ""),
                                 "dbname": env_dict.get("DB_NAME", "")
                             }
-                            source = "smdp.yaml"
                         else:
                             reporting = {}
-                            source = None
                     else:
-                        source = "application.conf"
                         try:
                             with open(conf_path, "r", encoding="utf-8") as f:
                                 content = f.read()
@@ -706,21 +758,22 @@ def main(stdscr):
                     except ValueError:
                         cassandra_cmd = "Invalid quoted value in Cassandra configuration."
                     paths = "\n".join(path for path in (conf_path, smdp_path) if path)
-                    if not source:
-                        output = f"neither application.conf nor smdp.yaml found for namespace '{selected_namespace}'."
-                    else:
-                        mariadb_cmd = "not enough data to build mariadb command."
+                    entries = []
+                    if selected_option == "mariadb":
                         if reporting:
-                            host = reporting.get("host", "localhost")
-                            port = reporting.get("port", "3306")
-                            username = reporting.get("username", "root")
-                            password = reporting.get("password", "")
-                            dbname = reporting.get("dbname", "")
-                            mariadb_cmd = f"mysql -h {host} -P {port} -u {username} -p{password} {dbname}"
-                        output = f"Files checked:\n{paths}\n\n"
+                            entries.append(mysql_command(
+                                reporting.get("host", "localhost"), reporting.get("port", "3306"),
+                                reporting.get("username", "root"), reporting.get("password", ""),
+                                reporting.get("dbname", "")))
+                        entries.extend(deployment_mysql_entries(repo_dir, selected_namespace))
+                    if not paths and not entries:
+                        output = f"No database configuration found for namespace '{selected_namespace}'."
+                    else:
+                        output = f"Files checked:\n{paths}\n\n" if paths else ""
                         if selected_option == "mariadb":
-                            output += f"mariadb connection command:\n{mariadb_cmd}\n\n"
-                        output += f"cassandra connection command:\n{cassandra_cmd}"
+                            output += "MariaDB / MySQL:\n" + "\n\n".join(entries or ["No MySQL settings found."])
+                        if paths:
+                            output += f"\n\ncassandra connection command:\n{cassandra_cmd}"
                     display_text(stdscr, "database connection commands", output)
             # End of Namespace Selection loop.
             break  # Go back to main menu after finishing one environment type selection.
