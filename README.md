@@ -1,4 +1,13 @@
-You know what you need to know
+# ideTUI
+
+## Local configuration
+
+For a new checkout, run `cp -n config.example.ini config.ini` in the project
+directory. Edit `config.ini` with your own environment and host settings.
+Git ignores this local file. Keep only sample values in `config.example.ini`.
+
+If upgrading from a version that tracked `config.ini`, back up your local
+configuration outside the repository before pulling and restore it afterwards.
 
 ## Interactive jump hosts
 
