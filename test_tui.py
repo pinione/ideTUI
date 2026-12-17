@@ -93,3 +93,30 @@ class AzureTests(unittest.TestCase):
     def test_failure(self, run):
         with self.assertRaisesRegex(RuntimeError, "login required"):
             tui.run_kubectl("10.0.0.1", None, "dev", "get", "pods")
+
+
+class CassandraTests(unittest.TestCase):
+    def test_nested_credentials_after_reference(self):
+        conf = '''cassandra {
+          hosts = ${?NODES}
+          auth { user = "demo", passwd = "a} b#c" }
+          keyspace = data
+        }
+        reporting { password = "other" }'''
+        settings = tui.cassandra_settings(conf, {"NODES": "node1,node2"})
+        self.assertEqual(tui.cassandra_command(settings),
+                         "cqlsh node1 9042 -u demo -p 'a} b#c' -k data")
+
+    def test_yaml_fallback(self):
+        env = {"CASSANDRA_USERNAME": "demo", "CASSANDRA_PASSWORD": "fake"}
+        settings = tui.cassandra_settings('cassandra { host = "node" }', env)
+        self.assertEqual(tui.cassandra_command(settings), "cqlsh node 9042 -u demo -p fake")
+
+    def test_explicit_values_win(self):
+        env = {"CASSANDRA_USER": "old", "CASSANDRA_PASSWD": "old", "PASS": "fake"}
+        settings = tui.cassandra_settings('cassandra.username = "demo"\ncassandra.password = ${PASS}', env)
+        self.assertEqual(settings, {"username": "demo", "password": "fake"})
+
+    def test_missing_password(self):
+        settings = tui.cassandra_settings('cassandra { username = demo password = ${?PASS} }', {})
+        self.assertIn("Missing Cassandra password", tui.cassandra_command(settings))

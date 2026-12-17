@@ -289,6 +289,66 @@ def parse_smdp_yaml(conf_path):
     except Exception:
         return {}
 
+def cassandra_settings(content, env):
+    """Read scalar Cassandra settings, preserving nested blocks and substitutions."""
+    aliases = {"hosts": "host", "host1": "host", "user": "username",
+               "passwd": "password", "pass": "password", "pwd": "password"}
+    fields = {"host", "port", "keyspace", "username", "password"}
+    settings = {}
+    for key, value in env.items():
+        if key.startswith("CASSANDRA_") and value is not None:
+            name = key[len("CASSANDRA_"):].lower()
+            name = aliases.get(name, name)
+            if name in fields:
+                settings[name] = str(value)
+
+    # Consume strings and variable references as single tokens so their braces
+    # never change the section depth.
+    tokens = re.findall(
+        r'"(?:\\.|[^"\\])*"|\$\{[^}]*\}|//[^\n]*|#[^\n]*|[{}=:,]|[^\s{}=:,#"]+',
+        content)
+    stack = []
+    for i, token in enumerate(tokens):
+        if token == "{":
+            j = i - 1
+            if j >= 0 and tokens[j] in ("=", ":"):
+                j -= 1
+            stack.append(tokens[j].strip('"').lower() if j >= 0 else "")
+        elif token == "}" and stack:
+            stack.pop()
+        elif token in ("=", ":") and 0 < i < len(tokens) - 1:
+            path = ".".join(stack + [tokens[i-1].strip('"').lower()]).split(".")
+            if "cassandra" not in path[:-1]:
+                continue
+            key = aliases.get(path[-1], path[-1])
+            raw = tokens[i+1]
+            if key not in fields or raw.startswith(("{", "#", "//")):
+                continue
+            if raw.startswith('"'):
+                value = json.loads(raw)
+            elif raw.startswith("${"):
+                value = env.get(raw[2:-1].lstrip("?"))
+            else:
+                value = raw
+            if value is not None and value != "":
+                settings[key] = str(value)
+    if "host" in settings:
+        settings["host"] = settings["host"].split(",")[0].strip()
+    return settings
+
+
+def cassandra_command(settings):
+    missing = [key for key in ("username", "password") if not settings.get(key)]
+    if missing:
+        return ("Missing Cassandra " + ", ".join(missing) +
+                ". Check application.conf and smdp.yaml (valueFrom references are not resolved).")
+    args = ["cqlsh", settings.get("host", "localhost"), settings.get("port", "9042"),
+            "-u", settings["username"], "-p", settings["password"]]
+    if settings.get("keyspace"):
+        args.extend(["-k", settings["keyspace"]])
+    return shlex.join(args)
+
+
 def run_az(*args):
     try:
         result = subprocess.run(["az", *args], check=True, capture_output=True,
@@ -597,12 +657,13 @@ def main(stdscr):
                         except RuntimeError as exc:
                             jumphost = None
                             display_text(stdscr, "Kubernetes error", str(exc))
-                elif selected_option == "mariadb":
+                elif selected_option in ("mariadb", "cassandra"):
                     conf_path = find_application_conf(repo_dir, selected_namespace)
+                    smdp_path = find_smdp_yaml(repo_dir, selected_namespace)
+                    env_dict = parse_smdp_yaml(smdp_path) if smdp_path else {}
+                    content = ""
                     if not conf_path:
-                        smdp_path = find_smdp_yaml(repo_dir, selected_namespace)
                         if smdp_path:
-                            env_dict = parse_smdp_yaml(smdp_path)
                             reporting = {
                                 "host": env_dict.get("DB_HOST", "localhost"),
                                 "port": env_dict.get("DB_PORT", "3306"),
@@ -610,27 +671,19 @@ def main(stdscr):
                                 "password": env_dict.get("DB_PASSWD", ""),
                                 "dbname": env_dict.get("DB_NAME", "")
                             }
-                            cassandra = {
-                                "host": env_dict.get("CASSANDRA_HOST1", "localhost"),
-                                "port": env_dict.get("CASSANDRA_PORT", "9042"),
-                                "keyspace": env_dict.get("CASSANDRA_KEYSPACE", ""),
-                                "username": env_dict.get("CASSANDRA_USER", ""),
-                                "password": env_dict.get("CASSANDRA_PASSWD", "")
-                            }
                             source = "smdp.yaml"
                         else:
                             reporting = {}
-                            cassandra = {}
                             source = None
                     else:
                         source = "application.conf"
                         try:
                             with open(conf_path, "r", encoding="utf-8") as f:
                                 content = f.read()
-                        except Exception as e:
-                            content = "error reading application.conf: " + str(e)
+                        except OSError as exc:
+                            display_text(stdscr, "Configuration error", str(exc))
+                            continue
                         reporting = {}
-                        cassandra = {}
                         rep_match = re.search(r"reporting\s*\{(.*?)\}", content, re.DOTALL)
                         if rep_match:
                             rep_block = rep_match.group(1)
@@ -642,28 +695,15 @@ def main(stdscr):
                                         key = kv.group(1)
                                         val = kv.group(2).strip('"')
                                         reporting[key] = val
-                        cass_match = re.search(r"cassandra\s*\{(.*?)\}", content, re.DOTALL)
-                        if cass_match:
-                            cass_block = cass_match.group(1)
-                            for line in cass_block.splitlines():
-                                line = line.strip()
-                                if line and not line.startswith("#"):
-                                    kv = re.match(r"(\w+)\s*=\s*(\".*?\"|\S+)", line)
-                                    if kv:
-                                        key = kv.group(1)
-                                        if key.lower() == "hosts":
-                                            val = kv.group(2).strip('"')
-                                            host = val.split(",")[0].strip() if val else "localhost"
-                                            cassandra["host"] = host
-                                        else:
-                                            val = kv.group(2).strip('"')
-                                            cassandra[key] = val
-                        source = "application.conf"
+                    try:
+                        cassandra_cmd = cassandra_command(cassandra_settings(content, env_dict))
+                    except ValueError:
+                        cassandra_cmd = "Invalid quoted value in Cassandra configuration."
+                    paths = "\n".join(path for path in (conf_path, smdp_path) if path)
                     if not source:
                         output = f"neither application.conf nor smdp.yaml found for namespace '{selected_namespace}'."
                     else:
                         mariadb_cmd = "not enough data to build mariadb command."
-                        cassandra_cmd = "not enough data to build cassandra command."
                         if reporting:
                             host = reporting.get("host", "localhost")
                             port = reporting.get("port", "3306")
@@ -671,21 +711,11 @@ def main(stdscr):
                             password = reporting.get("password", "")
                             dbname = reporting.get("dbname", "")
                             mariadb_cmd = f"mysql -h {host} -P {port} -u {username} -p{password} {dbname}"
-                        if cassandra:
-                            host = cassandra.get("host", "localhost")
-                            port = cassandra.get("port", "9042")
-                            keyspace = cassandra.get("keyspace", "")
-                            username = cassandra.get("username", "")
-                            password = cassandra.get("password", "")
-                            cassandra_cmd = f"cqlsh {host} {port} -u {username} -p {password} {keyspace}"
-                        output = (f"source: {source}\n\nmariadb connection command:\n{mariadb_cmd}\n\n"
-                                  f"cassandra connection command:\n{cassandra_cmd}")
+                        output = f"Files checked:\n{paths}\n\n"
+                        if selected_option == "mariadb":
+                            output += f"mariadb connection command:\n{mariadb_cmd}\n\n"
+                        output += f"cassandra connection command:\n{cassandra_cmd}"
                     display_text(stdscr, "database connection commands", output)
-                elif selected_option == "cassandra":
-                    stdscr.clear()
-                    safe_addstr(stdscr, 2, 2, "cassandra feature not implemented separately.", curses.A_BOLD)
-                    stdscr.refresh()
-                    stdscr.getch()
             # End of Namespace Selection loop.
             break  # Go back to main menu after finishing one environment type selection.
         # End of environment type loop.
