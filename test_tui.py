@@ -17,7 +17,8 @@ class RepositoryTests(unittest.TestCase):
         self.addCleanup(base.stop)
 
     def sync(self, source):
-        return Path(tui.clone_or_pull_repo("app", "prod", str(source)))
+        self.commands = []
+        return Path(tui.clone_or_pull_repo("app", "prod", str(source), self.commands.append))
 
     def test_clone_pull_and_changed_origin(self):
         source = self.root / "source"
@@ -28,8 +29,15 @@ class RepositoryTests(unittest.TestCase):
             subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.org",
                             "commit", "-qm", value], cwd=source, check=True)
             self.assertEqual((self.sync(source) / "file").read_text(), value)
+            dest = self.root / "repos" / "app_prod"
+            if value == "first":
+                self.assertEqual(self.commands, [f"git clone -- {source} {dest}"])
+            else:
+                self.assertEqual(self.commands, [f"git -C {dest} config --get remote.origin.url",
+                                                 f"git -C {dest} pull"])
         with self.assertRaisesRegex(RuntimeError, "existing origin differs"):
             self.sync(self.root / "other")
+        self.assertEqual(len(self.commands), 1)
         source.rename(self.root / "moved")
         with self.assertRaisesRegex(RuntimeError, "git pull failed"):
             self.sync(source)
@@ -46,6 +54,8 @@ class RepositoryTests(unittest.TestCase):
         with patch("subprocess.run", side_effect=failure), self.assertRaises(RuntimeError) as error:
             self.sync(url)
         self.assertNotIn("secret", str(error.exception))
+        self.assertIn("git clone -- https://example.org/repo ", self.commands[0])
+        self.assertNotIn("secret", self.commands[0])
 
     def test_skipped_config_entry(self):
         config = self.root / "config.ini"

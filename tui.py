@@ -1,6 +1,7 @@
 import curses
 import configparser
 import os
+import shlex
 import subprocess
 import re
 import yaml  # Requires PyYAML installed
@@ -188,15 +189,18 @@ def select_option(stdscr, title, options, get_label, include_back=False, include
             current_row = 0
             scroll_pos = 0
 
-def clone_or_pull_repo(env_name, env_type, git_repo):
+def clone_or_pull_repo(env_name, env_type, git_repo, on_command=None):
     """Stop before scanning if Git fails or the checkout belongs to another repo."""
     env_dir = os.path.join(BASE_DIR, f"{env_name}_{env_type}")
     operation = "prepare directory"
     details = f"Repository: {strip_credentials(git_repo)}\nDirectory: {env_dir}"
 
     def git(*args):
+        command = ["git", *args]
+        if on_command:
+            on_command(shlex.join(strip_credentials(arg) for arg in command))
         return subprocess.run(
-            ["git", *args], check=True, stdout=subprocess.PIPE,
+            command, check=True, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, errors="replace",
             env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
         ).stdout
@@ -513,18 +517,26 @@ def main(stdscr):
             if selected_env_type_tuple == "Go Back":
                 break
             selected_env_type, selected_git_repo, jumphost_key, context = selected_env_type_tuple
-            stdscr.clear()
-            safe_addstr(stdscr, 2, 2, "cloning or pulling repository...", curses.A_BOLD)
-            stdscr.refresh()
+            commands = []
+
+            def show_command(command):
+                commands.append("$ " + command)
+                stdscr.clear()
+                safe_addstr(stdscr, 0, 0, "Running Git...", curses.A_BOLD)
+                safe_addstr(stdscr, 2, 0, "\n".join(commands))
+                stdscr.refresh()
+
             try:
-                repo_dir = clone_or_pull_repo(selected_main, selected_env_type, selected_git_repo)
+                repo_dir = clone_or_pull_repo(selected_main, selected_env_type,
+                                              selected_git_repo, show_command)
             except RuntimeError as exc:
-                display_text(stdscr, "Repository error", str(exc))
+                display_text(stdscr, "Repository error", "\n".join(commands + [str(exc)]))
                 continue
             namespaces = find_kubernetes_namespaces(repo_dir)
             if not namespaces:
-                display_text(stdscr, "Namespace scan",
-                             f"Git succeeded in {repo_dir}. No Kubernetes Namespace definitions found in YAML files.")
+                commands.append("No Kubernetes Namespace definitions found in YAML files.")
+            display_text(stdscr, "Git success", "\n".join(commands))
+            if not namespaces:
                 break
             if jumphost_key in jump_hosts:
                 jump_ip = get_external_ip()  # For simplicity, using external ip as fallback
