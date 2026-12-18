@@ -89,6 +89,18 @@ class AzureTests(unittest.TestCase):
             az.assert_called_with("ssh", "vm", "--ip", "10.0.0.1", "--",
                                   "kubectl -n dev " + command)
 
+    @patch("tui.interactive_session")
+    @patch("tui.select_option", return_value="api-1")
+    @patch("tui.run_az", return_value="api-1\napi-2")
+    def test_exec_bash(self, az, select, session):
+        tui.kubernetes_action(None, "exec bash", "10.0.0.1", "my ctx", "dev")
+        self.assertEqual(select.call_args.args[2], ["api-1", "api-2"])
+        session.assert_called_once_with(None, ["az", "ssh", "vm", "--ip", "10.0.0.1", "--",
+                                              "-tt", "kubectl --context 'my ctx' -n dev exec -it api-1 -- /bin/bash"])
+        select.return_value = "Go Back"
+        tui.kubernetes_action(None, "exec bash", "10.0.0.1", None, "dev")
+        session.assert_called_once()
+
     @patch("subprocess.run", side_effect=subprocess.CalledProcessError(1, ["az"], stderr="login required"))
     def test_failure(self, run):
         with self.assertRaisesRegex(RuntimeError, "login required"):

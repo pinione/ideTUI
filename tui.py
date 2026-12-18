@@ -614,12 +614,16 @@ def resolve_jump_host(key, jump_hosts):
     return addresses.split(",")[0].strip()
 
 
-def run_kubectl(host, context, namespace, *args):
+def kubectl_command(context, namespace, *args):
     command = ["kubectl"]
     if context:
         command.extend(["--context", context])
     command.extend(["-n", namespace, *args])
-    return run_az("ssh", "vm", "--ip", host, "--", shlex.join(command))
+    return shlex.join(command)
+
+
+def run_kubectl(host, context, namespace, *args):
+    return run_az("ssh", "vm", "--ip", host, "--", kubectl_command(context, namespace, *args))
 
 
 def kubernetes_action(stdscr, action, host, context, namespace):
@@ -641,6 +645,10 @@ def kubernetes_action(stdscr, action, host, context, namespace):
         selected = select_option(stdscr, f"select a {resource}", names, str.lower,
                                  include_back=True, search_enabled=True)
         if selected == "Go Back":
+            return
+        if action == "exec bash":
+            command = kubectl_command(context, namespace, "exec", "-it", selected, "--", "/bin/bash")
+            interactive_session(stdscr, ["az", "ssh", "vm", "--ip", host, "--", "-tt", command])
             return
         if scaling:
             replicas = get_user_input(stdscr, "enter desired number of replicas: ").strip()
@@ -1069,7 +1077,8 @@ def main(stdscr):
                 if selected_option == "Go Back":
                     break
                 if selected_option == "kubernetes":
-                    kubernetes_actions = ["show pods", "show logs", "describe pod", "show deployments", "scale deployments"]
+                    kubernetes_actions = ["show pods", "show logs", "describe pod", "exec bash",
+                                          "show deployments", "scale deployments"]
                     while True:
                         action = select_option(
                             stdscr,
