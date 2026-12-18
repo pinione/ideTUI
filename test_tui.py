@@ -383,3 +383,57 @@ class DatabaseSessionTests(unittest.TestCase):
                 input="", text=True, capture_output=True, timeout=5)
             self.assertEqual(result.returncode, 0)
             self.assertIn("profile-ready", result.stdout)
+
+
+class VMStatusTests(unittest.TestCase):
+    def setUp(self):
+        self.env = {"App": [("prod", "repo", "ops@10.0.0.1", None)]}
+        self.vm = dict(id="/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm",
+                       name="vm", group="rg", state="VM deallocated", private="10.0.0.1", public=None)
+
+    @patch("tui.run_az")
+    def test_inventory(self, az):
+        import json
+        self.env["Other"] = [("dev", "repo", "10.0.0.1", None), ("test", "repo", "jump1", None)]
+        az.side_effect = [
+            json.dumps([dict(id=s, name=s) for s in ("sub", "second", "denied")]),
+            json.dumps([self.vm, dict(self.vm, private="10.0.0.11")]),
+            json.dumps([dict(self.vm, id="vm2", private=None, public="1.2.3.4, 10.0.0.1")]),
+            RuntimeError("Access denied"), json.dumps(dict(self.vm, id="named"))]
+        rows, errors = tui.jumphost_inventory(self.env, {"jump1": ("sub", "rg", "vm", "", "")})
+        self.assertEqual([row[3]["id"] for row in rows], [self.vm["id"], "vm2", "named"])
+        self.assertIn("Other / dev", rows[0][0])
+        self.assertIn("Access denied", errors[0])
+        self.assertEqual(az.call_count, 5)
+
+    def test_allowed_states(self):
+        for state in ("VM running", "VM starting", "VM stopping", "VM deallocating", None):
+            self.assertNotIn("Start VM", tui.vm_actions({"state": state}))
+        for state in ("VM stopped", "VM deallocated"):
+            self.assertIn("Start VM", tui.vm_actions({"state": state}))
+
+    def test_start_flow(self):
+        from unittest.mock import Mock
+        for outcome in ("start", "cancel", "running", "changed"):
+            vm = self.vm.copy()
+            row = ("App / prod", "10.0.0.1", "sub", vm)
+            current = vm.copy()
+            choices = [row, "Start VM"]
+            if outcome == "running":
+                current["state"] = "VM running"
+            elif outcome == "changed":
+                current["private"] = "10.0.0.2"
+            else:
+                choices.append("Cancel" if outcome == "cancel" else "Start vm / rg / sub")
+            choices.extend(["Go Back", "Go Back"])
+            with patch("tui.jumphost_inventory", return_value=([row], [])), \
+                 patch("tui.select_option", side_effect=choices), patch("tui.vm_progress"), \
+                 patch("tui.display_text") as error, patch("tui.run_az") as az, \
+                 patch("tui.vm_details", side_effect=[current, dict(vm, state="VM running")]):
+                tui.jumphost_status(Mock(), self.env, {})
+                if outcome == "start":
+                    az.assert_called_once_with("vm", "start", "--ids", vm["id"], "-o", "none")
+                    self.assertEqual(vm["state"], "VM running")
+                else:
+                    az.assert_not_called()
+                self.assertEqual(error.called, outcome == "changed")

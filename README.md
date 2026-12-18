@@ -65,3 +65,18 @@ The second hop uses regular SSH from that VM to the configured tools host.
 Configure SSH access on the Azure VM and install mysql or cqlsh on the tools host.
 The tools host needs network access to the database. Leave database passwords
 out of config.ini.
+
+## Jump host power status
+
+Open **jumphost status** after Azure login. The fourth field in each
+`[environments]` entry can be an IP, `user@IP`, or a `[jump-hosts]` key.
+IP lookup checks public and private addresses across enabled subscriptions.
+Named hosts are queried directly. If several VMs share an IP, check the
+subscription and resource group before selecting one. **Lookup problems**
+lists unmatched hosts and subscription errors.
+
+Select a VM to refresh its status or choose **Start VM** for stopped or
+deallocated machines. Confirm the VM before starting it. The menu waits for
+Azure to finish and refreshes the state. **Refresh all** repeats discovery.
+A released dynamic IP cannot identify a deallocated VM. Use a named jump
+host in that case. Starting a VM requires permission and can incur charges.

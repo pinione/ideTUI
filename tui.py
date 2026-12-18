@@ -476,6 +476,132 @@ def run_az(*args):
     return result.stdout.strip()
 
 
+VM_FIELDS = "{id:id,name:name,group:resourceGroup,state:powerState,public:publicIps,private:privateIps}"
+
+
+def vm_details(*selector):
+    return json.loads(run_az("vm", "show", "--show-details", *selector,
+                             "--query", VM_FIELDS, "-o", "json"))
+
+
+def vm_ips(vm):
+    return {ip.strip() for field in ("private", "public")
+            for ip in (vm.get(field) or "").split(",") if ip.strip()}
+
+
+def jumphost_inventory(environments, jump_hosts):
+    """Look up configured VMs and scan each subscription only once for direct IPs."""
+    targets = defaultdict(list)
+    for name, entries in environments.items():
+        for kind, _, target, _ in entries:
+            targets[target.rsplit("@", 1)[-1].lower()].append(f"{name} / {kind}")
+
+    rows, errors, by_ip = [], [], defaultdict(list)
+    if targets.keys() - jump_hosts.keys():
+        subscriptions = json.loads(run_az("account", "list", "--query",
+                                          "[?state=='Enabled'].{id:id,name:name}", "-o", "json"))
+        if not subscriptions:
+            raise RuntimeError("No enabled Azure subscriptions. Run az login.")
+        for sub in subscriptions:
+            try:
+                machines = json.loads(run_az("vm", "list", "--show-details", "--subscription",
+                                             sub["id"], "--query", "[]." + VM_FIELDS, "-o", "json"))
+                for vm in machines:
+                    for ip in vm_ips(vm):
+                        if ip in targets:
+                            by_ip[ip].append((sub["name"], vm))
+            except (RuntimeError, ValueError) as exc:
+                errors.append(f"{sub['name']}: {exc}")
+
+    for target, labels in targets.items():
+        label = ", ".join(labels)
+        if target in jump_hosts:
+            sub, group, name, _, _ = jump_hosts[target]
+            try:
+                vm = vm_details("--subscription", sub, "--resource-group", group, "--name", name)
+                matches = [(sub, vm)]
+            except (RuntimeError, ValueError) as exc:
+                errors.append(f"{label}: {exc}")
+                continue
+        else:
+            matches = by_ip[target]
+        if not matches:
+            errors.append(f"{label}: no VM found for {target} in accessible subscriptions.")
+        for sub, vm in matches:
+            rows.append((label, target, sub, vm))
+    return rows, errors
+
+
+def vm_label(row):
+    if isinstance(row, str):
+        return row
+    label, target, sub, vm = row
+    return (f"{vm.get('state') or 'Unknown'} | {vm['name']} | {sub} / {vm['group']} "
+            f"| {target} | {label}")
+
+
+def vm_actions(vm):
+    actions = ["Refresh status"]
+    if vm.get("state") in ("VM stopped", "VM deallocated"):
+        actions.append("Start VM")
+    return actions
+
+
+def vm_progress(stdscr, message):
+    stdscr.clear()
+    safe_addstr(stdscr, 1, 1, message, curses.A_BOLD)
+    stdscr.refresh()
+
+
+def jumphost_status(stdscr, environments, jump_hosts):
+    if not environments:
+        display_text(stdscr, "jumphost status", "No environments configured.")
+        return
+    while True:
+        vm_progress(stdscr, "Checking Azure VM power states...")
+        try:
+            rows, errors = jumphost_inventory(environments, jump_hosts)
+        except (RuntimeError, ValueError) as exc:
+            display_text(stdscr, "Azure VM lookup failed", str(exc))
+            return
+        options = rows + ["Refresh all"]
+        if errors:
+            options.insert(0, f"Lookup problems ({len(errors)})")
+        while True:
+            row = select_option(stdscr, "jumphost status", options, vm_label,
+                                include_back=True, search_enabled=True)
+            if row == "Go Back":
+                return
+            if row == "Refresh all":
+                break
+            if isinstance(row, str):
+                display_text(stdscr, "Azure VM lookup", "\n\n".join(errors))
+                continue
+            _, target, sub, vm = row
+            while True:
+                action = select_option(stdscr, vm_label(row), vm_actions(vm), str, include_back=True)
+                if action == "Go Back":
+                    break
+                try:
+                    vm_progress(stdscr, f"Checking {vm['name']}...")
+                    current = vm_details("--ids", vm["id"])
+                    vm.update(current)
+                    if action == "Start VM" and action in vm_actions(vm):
+                        if target not in jump_hosts and target not in vm_ips(vm):
+                            raise RuntimeError("VM address changed. Refresh all before starting.")
+                        choice = f"Start {vm['name']} / {vm['group']} / {sub}"
+                        confirm = select_option(stdscr, f"Start VM for {target}? {vm['id']}",
+                                                ["Cancel", choice], str)
+                        if confirm != choice:
+                            continue
+                        vm_progress(stdscr, f"Starting {vm['name']}...")
+                        run_az("vm", "start", "--ids", vm["id"], "-o", "none")
+                        vm["state"] = "Start requested"
+                        vm.update(vm_details("--ids", vm["id"]))
+                except (RuntimeError, ValueError) as exc:
+                    display_text(stdscr, "Azure VM error", str(exc))
+
+
 def resolve_jump_host(key, jump_hosts):
     if key not in jump_hosts:
         return key.rsplit("@", 1)[-1]
@@ -861,7 +987,7 @@ def main(stdscr):
 
     env_list = list(environments.keys())
     divider = "--------------------"
-    main_menu = env_list + [divider, "jumphost", "jumphost DB", "jumphost jit",
+    main_menu = env_list + [divider, "jumphost", "jumphost DB", "jumphost status", "jumphost jit",
                             "az login", "az account list"]
 
     while True:
@@ -870,6 +996,9 @@ def main(stdscr):
             return
         elif selected_main in ("jumphost", "jumphost DB"):
             login_menu(stdscr, selected_main, environments, jump_hosts)
+            continue
+        elif selected_main == "jumphost status":
+            jumphost_status(stdscr, environments, jump_hosts)
             continue
         elif selected_main == "jumphost jit":
             jump_keys = list(jump_hosts.keys())
