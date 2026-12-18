@@ -239,9 +239,8 @@ spec:
             with self.subTest(prefix=prefix):
                 env = dict(DB_URL=prefix + "mysql://db:3307/orders?maxSize=20",
                            DB_USERNAME="demo", DB_PASSWORD="fake")
-                tls = " --ssl-mode=REQUIRED" if prefix.startswith("r2dbcs:") else ""
                 self.assertEqual(tui.deployment_mysql_command(env),
-                                 f"mysql -h db -P 3307 -u demo -pfake{tls} -D orders")
+                                 "mysql -h db -P 3307 -u demo -pfake -D orders")
 
 
 @patch("tui.curses")
@@ -312,10 +311,11 @@ class DatabaseSessionTests(unittest.TestCase):
     def test_interactive_clients(self):
         import shlex
         route = (["az", "ssh", "vm", "--ip", "10.0.0.1"], "ops@tools")
-        mysql = tui.mysql_command("db", 3306, "demo", "fake '$pw", "my db", require_tls=True)
+        mysql = tui.mysql_command("db", 3306, "demo", "fake '$pw", "my db")
         cql = tui.cassandra_command(dict(host="node", username="demo", password="fake", keyspace="data"))
         for command in (mysql, cql):
             session = tui.database_session(route, command)
+            self.assertNotIn("--ssl-mode", session[-1])
             self.assertEqual(len(session[-1].splitlines()), 1)
             self.assertEqual(session[:-1], route[0] + ["--", "-tt"])
             marker, hop = session[-1].split("; ", 1)
