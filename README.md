@@ -18,10 +18,9 @@ Type `exit` to return to the main menu.
 - **jumphost** lists application names and environment types from `[environments]`.
   The fourth field is an IP or a key from `[jump-hosts]`. The optional fifth field
   selects a kubectl context.
-- **jumphost DB** lists independent labels from `[jump-hosts-db]`. Set each target
-  to an IP or jump host key for the VM where you run `mysql` or `cqlsh`.
-  Azure identity is the default. Use `user@IP` for a local VM account.
-  Enter database commands yourself after login. Keep passwords out of config.ini.
+- **jumphost DB** lists configured environments and engines. Select MySQL or
+  Cassandra to open a shell on the same second host used by **databases → connect**.
+  No database client starts. The old `[jump-hosts-db]` section is ignored.
 
 Example config.ini entries (replace sample values and merge existing sections):
 
@@ -32,10 +31,8 @@ env1 = MyApp, prod, https://github.com/example/repo.git, jump1
 [jump-hosts]
 jump1 = subscription, resourceGroup, vmName, francecentral
 
-[jump-hosts-db]
-MyApp prod = 10.0.0.20
-MyApp preprod = dbadmin@10.0.0.21
-Shared tools = jump1
+[db-ssh]
+MyApp prod = dbadmin@db-tools.internal
 ```
 
 ## Database sessions
@@ -63,8 +60,8 @@ If the selected client has no entry for that environment, the existing
 default and override only Cassandra.
 
 The first hop always uses the fourth field of the selected `[environments]` entry,
-just like **jumphost**. Only the standalone **jumphost DB** menu reads `[jump-hosts-db]`.
+just like **jumphost**.
 The second hop uses regular SSH from that VM to the configured tools host.
 Configure SSH access on the Azure VM and install mysql or cqlsh on the tools host.
 The tools host needs network access to the database. Leave database passwords
-out of config.ini. The main **jumphost DB** menu still opens only the Azure session.
+out of config.ini.

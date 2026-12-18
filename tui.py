@@ -619,49 +619,53 @@ def display_text(stdscr, title, text):
         else:
             break
 
-def load_db_hosts():
-    config = configparser.ConfigParser(interpolation=None)
-    config.optionxform = str  # Preserve display names.
-    config.read(CONFIG_FILE)
-    return list(config.items("jump-hosts-db")) if config.has_section("jump-hosts-db") else []
-
-
-def login_menu(stdscr, title, environments, jump_hosts, db_hosts):
+def login_menu(stdscr, title, environments, jump_hosts):
     database = title == "jumphost DB"
+    choices = []
     if database:
-        choices = db_hosts
-    else:
-        choices = [(f"{name} / {kind}", target)
-                   for name, entries in environments.items()
-                   for kind, _, target, _ in entries]
+        config = configparser.ConfigParser(interpolation=None)
+        config.read(CONFIG_FILE)
+    for name, entries in environments.items():
+        for kind, _, host, _ in entries:
+            label = f"{name} / {kind}"
+            if not database:
+                choices.append((f"{label} ({host})", host, None, None))
+                continue
+            environment = f"{name} {kind}"
+            for client, engine in (("mysql", "MySQL"), ("cqlsh", "Cassandra")):
+                _, target = database_target(config, environment, client)
+                if target:
+                    choices.append((f"{label} / {engine} ({target})", host, environment, client))
     if not choices:
-        hint = ("[jump-hosts-db]\nMyApp prod = 10.0.0.20" if database else
+        hint = ("[db-ssh]\nMyApp prod = user@db-tools" if database else
                 "[environments]\nenv1 = MyApp, prod, repo, jump1")
         display_text(stdscr, title, f"No hosts configured. Example for config.ini:\n{hint}")
         return
 
     selected = select_option(stdscr, title, choices,
-                             lambda item: item if isinstance(item, str) else f"{item[0]} ({item[1]})",
+                             lambda item: item if isinstance(item, str) else item[0],
                              include_back=True, search_enabled=True)
     if selected == "Go Back":
         return
+    _, host, environment, client = selected
     try:
-        command = azure_login_command(selected[1], jump_hosts, local_user=database)
+        if database:
+            azure, target = database_route(environment, host, jump_hosts, client, config=config)
+            command = [*azure, "--", "-tt", shlex.join(["exec", "ssh", "-tt", target])]
+        else:
+            command = azure_login_command(host, jump_hosts)
     except RuntimeError as exc:
         display_text(stdscr, title, str(exc))
         return
     interactive_session(stdscr, command)
 
 
-def azure_login_command(target, jump_hosts, *, local_user=False):
-    user, _, host = target.rpartition("@")
+def azure_login_command(target, jump_hosts):
+    host = target.rpartition("@")[2]
     if not host or any(c.isspace() for c in target):
         raise RuntimeError("Invalid target in config.ini. Expected an IP or jump host key.")
     address = resolve_jump_host(host.lower() if host.lower() in jump_hosts else host, jump_hosts)
-    command = ["az", "ssh", "vm", "--ip", address]
-    if local_user and user:
-        command.extend(["--local-user", user])
-    return command
+    return ["az", "ssh", "vm", "--ip", address]
 
 
 def interactive_session(stdscr, command, *, database=False):
@@ -692,13 +696,18 @@ def interactive_session(stdscr, command, *, database=False):
         stdscr.refresh()
 
 
-def database_route(environment, environment_host, jump_hosts, client):
-    config = configparser.ConfigParser(interpolation=None)
-    config.read(CONFIG_FILE)
+def database_target(config, environment, client):
     section = {"mysql": "db-ssh-mysql", "cqlsh": "db-ssh-cassandra"}[client]
     if not config.has_option(section, environment) and config.has_option("db-ssh", environment):
         section = "db-ssh"
-    target = config.get(section, environment, fallback="").strip()
+    return section, config.get(section, environment, fallback="").strip()
+
+
+def database_route(environment, environment_host, jump_hosts, client, *, config=None):
+    if config is None:
+        config = configparser.ConfigParser(interpolation=None)
+        config.read(CONFIG_FILE)
+    section, target = database_target(config, environment, client)
     if not re.fullmatch(r"(?:[\w.][\w.-]*@)?[\w][\w.-]*", target):
         reason = "Invalid SSH target" if target else "Missing SSH target"
         raise RuntimeError(
@@ -842,7 +851,6 @@ def main(stdscr):
     try:
         environments, warnings = load_config()
         jump_hosts = load_jump_hosts()
-        db_hosts = load_db_hosts()
     except (configparser.Error, UnicodeError) as exc:
         line = getattr(exc, "lineno", None)
         display_text(stdscr, "Configuration error",
@@ -861,7 +869,7 @@ def main(stdscr):
         if selected_main == "Exit":
             return
         elif selected_main in ("jumphost", "jumphost DB"):
-            login_menu(stdscr, selected_main, environments, jump_hosts, db_hosts)
+            login_menu(stdscr, selected_main, environments, jump_hosts)
             continue
         elif selected_main == "jumphost jit":
             jump_keys = list(jump_hosts.keys())

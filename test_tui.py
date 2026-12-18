@@ -249,28 +249,30 @@ spec:
 class LoginTests(unittest.TestCase):
     def test_environment(self, select, run, curses):
         select.side_effect = lambda screen, title, choices, *args, **kwargs: choices[0]
-        tui.login_menu(curses.window, "jumphost", {"App": [("prod", "repo", "10.0.0.1", None)]}, {}, [])
-        self.assertEqual(select.call_args.args[2], [("App / prod", "10.0.0.1")])
+        tui.login_menu(curses.window, "jumphost", {"App": [("prod", "repo", "10.0.0.1", None)]}, {})
+        self.assertEqual(select.call_args.args[2][0][0], "App / prod (10.0.0.1)")
         run.assert_called_once_with(["az", "ssh", "vm", "--ip", "10.0.0.1"], check=True)
         curses.reset_prog_mode.assert_called_once()
 
     def test_database(self, select, run, curses):
+        env = {"App": [("prod", "repo", "10.0.0.1", None)]}
         with tempfile.TemporaryDirectory() as repo:
             config = Path(repo, "config.ini")
-            config.write_text("[jump-hosts-db]\nApp prod = admin@10.0.0.2\n")
+            config.write_text("[jump-hosts-db]\nApp prod = unused\n"
+                              "[db-ssh]\nApp prod = sql@tools1\n"
+                              "[db-ssh-cassandra]\nApp prod = cass@tools2\n")
             with patch.object(tui, "CONFIG_FILE", str(config)):
-                hosts = tui.load_db_hosts()
-        self.assertEqual(hosts, [("App prod", "admin@10.0.0.2")])
-        select.return_value = hosts[0]
-        run.side_effect = KeyboardInterrupt
-        tui.login_menu(curses.window, "jumphost DB", {}, {}, hosts)
-        run.assert_called_once_with(["az", "ssh", "vm", "--ip", "10.0.0.2",
-                                     "--local-user", "admin"], check=True)
-        curses.reset_prog_mode.assert_called_once()
+                for index, target in enumerate(["sql@tools1", "cass@tools2"]):
+                    select.side_effect = lambda screen, title, choices, *args, **kwargs: choices[index]
+                    tui.login_menu(curses.window, "jumphost DB", env, {})
+                    run.assert_called_once_with(["az", "ssh", "vm", "--ip", "10.0.0.1", "--",
+                                                 "-tt", f"exec ssh -tt {target}"], check=True)
+                    run.reset_mock()
+        self.assertEqual(curses.reset_prog_mode.call_count, 2)
 
     def test_back(self, select, run, curses):
         select.return_value = "Go Back"
-        tui.login_menu(curses.window, "jumphost DB", {}, {}, [("App", "jump1")])
+        tui.login_menu(curses.window, "jumphost", {"App": [("prod", "repo", "jump1", None)]}, {})
         run.assert_not_called()
 
 
