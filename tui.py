@@ -626,12 +626,36 @@ def run_kubectl(host, context, namespace, *args):
     return run_az("ssh", "vm", "--ip", host, "--", kubectl_command(context, namespace, *args))
 
 
+def format_events(output):
+    try:
+        events = json.loads(output or '{"items": []}')["items"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise RuntimeError("Cannot read Kubernetes events as JSON.") from exc
+
+    def last_seen(event):
+        return ((event.get("series") or {}).get("lastObservedTime")
+                or event.get("lastTimestamp") or event.get("eventTime")
+                or event.get("metadata", {}).get("creationTimestamp") or "")
+
+    lines = []
+    for event in sorted(events, key=lambda item: last_seen(item).rstrip("Z"), reverse=True):
+        obj = event.get("involvedObject") or event.get("regarding") or {}
+        count = (event.get("series") or {}).get("count") or event.get("count") or 1
+        lines.append(f"{last_seen(event)}  {event.get('type', '')}  {event.get('reason', '')}  "
+                     f"{obj.get('kind', '?')}/{obj.get('name', '?')}  (x{count})\n"
+                     f"{event.get('message') or event.get('note') or ''}")
+    return "\n\n".join(lines) or "No events found."
+
+
 def kubernetes_action(stdscr, action, host, context, namespace):
     def execute(*args):
         return run_kubectl(host, context, namespace, *args)
 
     if action == "show pods":
         output = execute("get", "pods", "--no-headers") or "No pods found."
+    elif action == "show events":
+        output = format_events(execute("get", "events", "-o", "json"))
+        action = f"Events / {namespace} (newest first)"
     elif action == "show deployments":
         output = execute("get", "deploy", "-o", "wide") or "No deployments found."
     else:
@@ -1077,7 +1101,7 @@ def main(stdscr):
                 if selected_option == "Go Back":
                     break
                 if selected_option == "kubernetes":
-                    kubernetes_actions = ["show pods", "show logs", "describe pod", "exec bash",
+                    kubernetes_actions = ["show pods", "show events", "show logs", "describe pod", "exec bash",
                                           "show deployments", "scale deployments"]
                     while True:
                         action = select_option(

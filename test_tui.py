@@ -449,3 +449,27 @@ class VMStatusTests(unittest.TestCase):
                 else:
                     az.assert_not_called()
                 self.assertEqual(error.called, outcome == "changed")
+
+
+class EventTests(unittest.TestCase):
+    @patch("tui.display_text")
+    @patch("tui.run_az")
+    def test_namespace_events(self, az, display):
+        az.return_value = """{"items":[
+          {"lastTimestamp":"2026-01-02T00:00:00Z","message":"older"},
+          {"eventTime":"2026-01-01T00:00:00Z","type":"Warning","reason":"BackOff",
+           "involvedObject":{"kind":"Pod","name":"api"},
+           "series":{"lastObservedTime":"2026-01-02T00:00:00.500000Z","count":4},"message":"retry"}
+        ]}"""
+        tui.kubernetes_action(None, "show events", "10.0.0.1", "my ctx", "dev")
+        az.assert_called_once_with("ssh", "vm", "--ip", "10.0.0.1", "--",
+                                   "kubectl --context 'my ctx' -n dev get events -o json")
+        _, title, output = display.call_args.args
+        self.assertIn("dev", title)
+        self.assertIn("Warning  BackOff  Pod/api  (x4)", output)
+        self.assertLess(output.index("retry"), output.index("older"))
+
+    def test_empty_and_invalid_events(self):
+        self.assertEqual(tui.format_events('{"items":[]}'), "No events found.")
+        with self.assertRaises(RuntimeError):
+            tui.format_events("invalid")
