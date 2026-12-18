@@ -1,5 +1,7 @@
 # ideTUI
 
+[Operator Guide (PDF)](output/pdf/ideTUI-Operator-Guide.pdf) · [Editable guide (Markdown)](docs/operator-guide.md)
+
 ## Local configuration
 
 For a new checkout, run `cp -n config.example.ini config.ini` in the project
