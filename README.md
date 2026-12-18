@@ -80,3 +80,49 @@ deallocated machines. Confirm the VM before starting it. The menu waits for
 Azure to finish and refreshes the state. **Refresh all** repeats discovery.
 A released dynamic IP cannot identify a deallocated VM. Use a named jump
 host in that case. Starting a VM requires permission and can incur charges.
+
+## Kubernetes
+
+Select an environment and namespace, then **kubernetes**. The header shows the
+environment, namespace and context. Production is marked in red. Without a
+configured context, the first cluster action reads the current context on the
+Azure host and uses it for the rest of that menu session. The last namespace
+is preselected per application and environment in
+`~/env_repos/.idetui-namespaces.json`.
+
+| View | Actions |
+| --- | --- |
+| Health dashboard | Readiness, restarts, waiting and termination reasons, replica availability, PVCs, failed jobs, warning events and pod metrics |
+| Pods | Logs, live and previous logs, describe, Bash or sh, YAML, CPU and memory, delete |
+| Deployments | Images, describe, replica sets, scale, restart, rollout status, history and rollback to a chosen revision |
+| Networking | Services, ingresses, endpoints and network policies |
+| Configuration | ConfigMaps and YAML, Secret names and key names |
+| Storage | Namespace PVCs, cluster-wide PVs and storage classes |
+| Jobs & CronJobs | Lists, details, job logs, run a new job from a CronJob, suspend and resume |
+| Events | All events, warnings and live watch |
+| Resource usage | CPU and memory by pod via kubectl top pods |
+
+Use arrows and Enter to select, Esc to go back and type to filter searchable lists.
+In text views use **/** to search, **N** for the next match, **Q** to return,
+and arrows, PageUp, PageDown, Home or End to navigate. In refreshable views
+**R** reloads and **A** cycles through off, 5 s and 10 s. The dashboard starts
+at 10 s and rollout status at 5 s. Dashboard **L** and **D** open pod selection
+for logs and describe. Stop live streams with Ctrl+C and leave a shell with exit.
+
+The dashboard batches six reads into one SSH connection. Unavailable data
+is reported separately. Metrics require the cluster metrics API. The user on
+the jump host needs appropriate Kubernetes permissions. Review the target
+and action before confirming any changes. Deleting a standalone pod may
+remove it permanently. Secret values are excluded from the Secrets views.
+Logs, ConfigMaps, describe and pod YAML can contain sensitive data.
+
+### Compare environments
+
+Compare the selected application and namespace with another configured
+environment and namespace. Git comparison reads plain Kubernetes YAML in
+both checkouts and checks namespace-local application.conf files for changes.
+It does not render Helm or Kustomize. Live comparison reads Deployments and
+ConfigMaps in each cluster. Images show both versions. Changes to environment
+variables, envFrom, resources, command, args and ConfigMap data show field
+names only. Workloads and containers are matched by name. This is a read-only
+comparison of selected fields, not a full manifest diff.

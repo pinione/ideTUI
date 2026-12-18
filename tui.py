@@ -1,4 +1,6 @@
 import ipaddress
+import time
+import tempfile
 import curses
 import configparser
 import os
@@ -10,6 +12,8 @@ from urllib.parse import unquote, urlsplit
 import json
 import textwrap
 from collections import defaultdict
+
+import kube
 
 CONFIG_FILE = "config.ini"
 BASE_DIR = os.path.expanduser("~/env_repos")  # Base directory for repositories
@@ -121,7 +125,24 @@ def run_jit(jump_params, external_ip):
     except subprocess.CalledProcessError as e:
         return az_cmd, f"Error executing az rest: {e}"
 
-def select_option(stdscr, title, options, get_label, include_back=False, include_exit=False, search_enabled=False, skip_items=None):
+ACTIVE_SCOPE = None
+
+
+def draw_title(stdscr, title):
+    width = max(1, stdscr.getmaxyx()[1] - 1)
+    row = 0
+    if ACTIVE_SCOPE:
+        app, kind, namespace, context = ACTIVE_SCOPE
+        prod = kind.lower() in ("prod", "production")
+        header = f"{kind.upper()}  {app}  |  {namespace}  |  {context or 'current context'}"
+        attr = curses.A_BOLD | (curses.color_pair(1) if prod else 0)
+        safe_addstr(stdscr, row, 0, header[:width], attr)
+        row += 1
+    safe_addstr(stdscr, row, 0, title[:width], curses.A_BOLD | curses.A_UNDERLINE)
+    return row + 1
+
+
+def select_option(stdscr, title, options, get_label, include_back=False, include_exit=False, search_enabled=False, skip_items=None, initial=None):
     """
     Displays a scrollable selection menu.
     Optional parameter skip_items is a list of items that are visible but not selectable.
@@ -137,30 +158,38 @@ def select_option(stdscr, title, options, get_label, include_back=False, include
         original_options.append("Exit")
     filtered_options = original_options
     search_query = ""
-    current_row = 0
+    current_row = original_options.index(initial) if initial in original_options else 0
     scroll_pos = 0
-    max_rows, _ = stdscr.getmaxyx()
-    max_visible_items = max_rows - 4
+
+    def label_for(item):
+        return item if item in ("Go Back", "Exit") else get_label(item)
 
     while True:
-        stdscr.clear()
-        safe_addstr(stdscr, 0, 2, title, curses.A_BOLD | curses.A_UNDERLINE)
+        stdscr.erase()
+        rows, width = stdscr.getmaxyx()
+        top = draw_title(stdscr, title)
         if search_enabled:
-            safe_addstr(stdscr, 1, 2, f"Search: {search_query}_", curses.A_DIM)
+            safe_addstr(stdscr, top, 1, f"Search: {search_query}_"[:width-2], curses.A_DIM)
+        top += 1
+        max_visible_items = max(1, rows - top - 1)
         if current_row >= scroll_pos + max_visible_items:
             scroll_pos = current_row - max_visible_items + 1
         elif current_row < scroll_pos:
             scroll_pos = current_row
         visible_options = filtered_options[scroll_pos:scroll_pos + max_visible_items]
         for idx, option in enumerate(visible_options):
-            label = get_label(option) if option not in ["Go Back", "Exit"] else option
-            line_pos = idx + 3
+            label = label_for(option)[:max(1, width - 5)]
+            line_pos = idx + top
             if scroll_pos + idx == current_row:
                 safe_addstr(stdscr, line_pos, 2, f"> {label}", curses.A_REVERSE)
             else:
                 safe_addstr(stdscr, line_pos, 2, f"  {label}")
         stdscr.refresh()
         key = stdscr.getch()
+        if key == 27 and original_options[0] == "Cancel":
+            return "Cancel"
+        if (key == 27 or (key in (ord("q"), ord("Q")) and not search_enabled)) and include_back:
+            return "Go Back"
         if key == curses.KEY_UP and current_row > 0:
             current_row -= 1
             while filtered_options[current_row] in skip_items and current_row > 0:
@@ -175,7 +204,7 @@ def select_option(stdscr, title, options, get_label, include_back=False, include
             return filtered_options[current_row]
         elif search_enabled and (32 <= key <= 126):
             search_query += chr(key)
-            filtered_options = [opt for opt in original_options if search_query.lower() in get_label(opt).lower()]
+            filtered_options = [opt for opt in original_options if search_query.lower() in label_for(opt).lower()]
             if not filtered_options:
                 filtered_options = original_options
                 search_query = ""
@@ -183,7 +212,7 @@ def select_option(stdscr, title, options, get_label, include_back=False, include
             scroll_pos = 0
         elif search_enabled and key in [curses.KEY_BACKSPACE, 127, 8]:
             search_query = search_query[:-1]
-            filtered_options = [opt for opt in original_options if search_query.lower() in get_label(opt).lower()]
+            filtered_options = [opt for opt in original_options if search_query.lower() in label_for(opt).lower()]
             if not filtered_options:
                 filtered_options = original_options
                 search_query = ""
@@ -547,9 +576,9 @@ def vm_actions(vm):
     return actions
 
 
-def vm_progress(stdscr, message):
+def show_progress(stdscr, message):
     stdscr.clear()
-    safe_addstr(stdscr, 1, 1, message, curses.A_BOLD)
+    draw_title(stdscr, message)
     stdscr.refresh()
 
 
@@ -558,7 +587,7 @@ def jumphost_status(stdscr, environments, jump_hosts):
         display_text(stdscr, "jumphost status", "No environments configured.")
         return
     while True:
-        vm_progress(stdscr, "Checking Azure VM power states...")
+        show_progress(stdscr, "Checking Azure VM power states...")
         try:
             rows, errors = jumphost_inventory(environments, jump_hosts)
         except (RuntimeError, ValueError) as exc:
@@ -583,7 +612,7 @@ def jumphost_status(stdscr, environments, jump_hosts):
                 if action == "Go Back":
                     break
                 try:
-                    vm_progress(stdscr, f"Checking {vm['name']}...")
+                    show_progress(stdscr, f"Checking {vm['name']}...")
                     current = vm_details("--ids", vm["id"])
                     vm.update(current)
                     if action == "Start VM" and action in vm_actions(vm):
@@ -594,7 +623,7 @@ def jumphost_status(stdscr, environments, jump_hosts):
                                                 ["Cancel", choice], str)
                         if confirm != choice:
                             continue
-                        vm_progress(stdscr, f"Starting {vm['name']}...")
+                        show_progress(stdscr, f"Starting {vm['name']}...")
                         run_az("vm", "start", "--ids", vm["id"], "-o", "none")
                         vm["state"] = "Start requested"
                         vm.update(vm_details("--ids", vm["id"]))
@@ -647,135 +676,232 @@ def format_events(output):
     return "\n\n".join(lines) or "No events found."
 
 
+def health_report(host, context, namespace):
+    # Mark each result and status separately, so a denied read doesn't hide the others.
+    parts = []
+    for name, args in kube.HEALTH_READS.items():
+        cmd = kubectl_command(context, namespace, *args)
+        parts.append(f"{cmd} 2>&1; printf '\\n__END_{name}__%s\\n' \"$?\"")
+    output = run_az("ssh", "vm", "--ip", host, "--", "; ".join(parts))
+    data, errors = {}, []
+    for name in kube.HEALTH_READS:
+        block, marker, output = output.partition(f"__END_{name}__")
+        if not marker:
+            raise RuntimeError(f"Incomplete dashboard response at {name}.")
+        code, _, output = output.partition("\n")
+        if code.strip() != "0":
+            errors.append(f"Warning  {name} unavailable: {block.strip()}")
+            continue
+        try:
+            data[name] = block.strip() if name == "Usage" else json.loads(block)["items"]
+        except (ValueError, KeyError, TypeError):
+            errors.append(f"Warning  Invalid {name} response")
+    return kube.dashboard(data, errors)
+
+
 def kubernetes_action(stdscr, action, host, context, namespace):
     def execute(*args):
         return run_kubectl(host, context, namespace, *args)
 
-    if action == "show pods":
-        output = execute("get", "pods", "--no-headers") or "No pods found."
-    elif action == "show events":
-        output = format_events(execute("get", "events", "-o", "json"))
-        action = f"Events / {namespace} (newest first)"
-    elif action == "show deployments":
-        output = execute("get", "deploy", "-o", "wide") or "No deployments found."
-    else:
-        scaling = action == "scale deployments"
-        resource = "deployment" if scaling else "pod"
+    def stream(*args):
+        cmd = kubectl_command(context, namespace, *args)
+        interactive_session(stdscr, ["az", "ssh", "vm", "--ip", host, "--", "-tt", cmd])
+
+    def view(title, loader):
+        display_text(stdscr, title, loader(), reload_view=loader, auto_seconds=5 if action == "rollout status" else 0)
+
+    def choose(resource):
         listing = execute("get", resource, "-o", "custom-columns=NAME:.metadata.name", "--no-headers")
-        names = [name for name in listing.splitlines() if name.strip()]
+        names = [name.strip() for name in listing.splitlines() if name.strip()]
         if not names:
             display_text(stdscr, action, f"No {resource}s found.")
-            return
-        selected = select_option(stdscr, f"select a {resource}", names, str.lower,
-                                 include_back=True, search_enabled=True)
-        if selected == "Go Back":
-            return
-        if action == "exec bash":
-            command = kubectl_command(context, namespace, "exec", "-it", selected, "--", "/bin/bash")
-            interactive_session(stdscr, ["az", "ssh", "vm", "--ip", host, "--", "-tt", command])
-            return
-        if scaling:
-            replicas = get_user_input(stdscr, "enter desired number of replicas: ").strip()
-            if not replicas.isdecimal():
-                display_text(stdscr, action, "Enter a non-negative integer.")
+            return None
+        name = select_option(stdscr, f"select a {resource}", names, str.lower,
+                             include_back=True, search_enabled=True)
+        return None if name == "Go Back" else name
+
+    if action == "Health dashboard":
+        def load():
+            return health_report(host, context, namespace)
+        while True:
+            key = display_text(stdscr, action, load(), reload_view=load, dashboard=True)
+            if key not in ("l", "d"):
                 return
-            output = execute("scale", "deployment", selected, f"--replicas={replicas}")
-        elif action == "show logs":
-            output = execute("logs", selected)
-        else:
-            output = execute("describe", "pod", selected)
-        action = f"{action}: {selected}"
-    display_text(stdscr, action, output)
+            kubernetes_action(stdscr, "show logs" if key == "l" else "describe pod", host, context, namespace)
+    if action in kube.LISTS:
+        title = action + (" (cluster-wide)" if action in ("PV", "storage classes") else "")
+        view(title, lambda: execute(*kube.LISTS[action]) or "No resources found.")
+        return
+    if action in ("show events", "warning events"):
+        filters = ["--field-selector=type=Warning"] if action == "warning events" else []
+        view(f"Events / {namespace} (newest first)",
+             lambda: format_events(execute("get", "events", *filters, "-o", "json")))
+        return
+    if action == "live events":
+        return stream("get", "events", "--watch")
+    if action == "show images":
+        def images():
+            items = json.loads(execute("get", "deployments", "-o", "json"))["items"]
+            return "\n".join(f"{key[6:]}  {value}" for key, value in kube.snapshot(items).items()
+                             if key.startswith("Image ")) or "No images found."
+        return view(action, images)
+
+    if action in kube.GROUPS["Deployments"]:
+        resource = "deployment"
+    elif action in kube.GROUPS["Jobs & CronJobs"]:
+        resource = "job" if action in ("job logs", "describe job") else "cronjob"
+    else:
+        resource = {"config map YAML": "configmap", "secret keys": "secret"}.get(action, "pod")
+    name = choose(resource)
+    if not name:
+        return
+    ref = f"{resource}/{name}"
+    title = f"{action} / {name}"
+    if action in ("show logs", "previous logs", "live logs", "exec bash", "exec sh"):
+        container = []
+        names = execute("get", "pod", name, "-o",
+                        "jsonpath={.spec.containers[*].name} {.spec.initContainers[*].name} {.spec.ephemeralContainers[*].name}").split()
+        if len(names) > 1:
+            selected = select_option(stdscr, "select container", names, str, include_back=True)
+            if selected == "Go Back":
+                return
+            container = ["-c", selected]
+            title += " / " + selected
+        if action.startswith("exec"):
+            return stream("exec", "-it", name, *container, "--", "/bin/" + action.split()[1])
+        if action == "live logs":
+            return stream("logs", "-f", name, *container)
+        flags = ["--previous"] if action == "previous logs" else []
+        return view(title, lambda: execute("logs", name, *container, *flags) or "No logs.")
+    if action == "job logs":
+        return view(title, lambda: execute("logs", ref, "--all-containers=true"))
+    if action.startswith("describe"):
+        return view(title, lambda: execute("describe", resource, name))
+    if action in ("pod YAML", "config map YAML"):
+        return view(title, lambda: execute("get", resource, name, "-o", "yaml"))
+    if action == "secret keys":
+        return view(title, lambda: execute("get", "secret", name, "-o",
+                    'go-template={{range $key,$value := .data}}{{println $key}}{{end}}') or "No keys.")
+    if action == "rollout status":
+        return view(title, lambda: execute("rollout", "status", ref, "--watch=false"))
+    if action == "rollout history":
+        return view(title, lambda: execute("rollout", "history", ref))
+    if action == "scale deployments":
+        replicas = get_user_input(stdscr, f"{name} / number of replicas: ").strip()
+        if not re.fullmatch("[0-9]+", replicas):
+            return display_text(stdscr, action, "Enter a non-negative integer.")
+        command = ["scale", resource, name, f"--replicas={replicas}"]
+    elif action == "delete pod":
+        command = ["delete", "pod", name]
+    elif action == "rollout restart":
+        command = ["rollout", "restart", ref]
+    elif action == "rollback":
+        history = execute("rollout", "history", ref)
+        revisions = re.findall(r"^\s*(\d+)\s", history, re.M)
+        if not revisions:
+            return display_text(stdscr, title, history or "No revisions.")
+        revision = select_option(stdscr, "Target revision", revisions, str, include_back=True)
+        if revision == "Go Back":
+            return
+        command = ["rollout", "undo", ref, "--to-revision=" + revision]
+    elif action == "run cronjob":
+        command = ["create", "job", "--from=" + ref, f"{name[:45]}-manual-{int(time.time())}"]
+    elif action in ("suspend cronjob", "resume cronjob"):
+        patch = json.dumps({"spec": {"suspend": action == "suspend cronjob"}})
+        command = ["patch", ref, "--type=merge", "-p", patch]
+    else:
+        raise ValueError(f"Unknown action: {action}")
+    confirm = "Confirm " + shlex.join(command)
+    if select_option(stdscr, f"Change {namespace} / {context or 'current context'}?",
+                     ["Cancel", confirm], str) == confirm:
+        display_text(stdscr, title, execute(*command))
 
 
 def get_user_input(stdscr, prompt):
-    """Prompts the user for input and returns the entered string."""
+    """Read on a clean terminal line, including during search."""
+    rows, width = stdscr.getmaxyx()
+    stdscr.move(rows - 1, 0)
+    stdscr.clrtoeol()
+    safe_addstr(stdscr, rows - 1, 0, prompt[:width - 2])
     curses.echo()
-    safe_addstr(stdscr, 0, 0, prompt)
-    stdscr.refresh()
-    s = stdscr.getstr().decode()
-    curses.noecho()
-    return s
+    try:
+        return stdscr.getstr(rows - 1, min(len(prompt), width - 2), 128).decode(errors="replace")
+    finally:
+        curses.noecho()
 
-def display_text(stdscr, title, text):
-    """
-    Displays a scrollable text window with the given title and text.
-    Highlights "error" in red, "warning" in yellow, and "success" in green.
-    Supports scrolling, page navigation, and '/' for search.
-    
-    This version wraps each line (using textwrap) so that long output fits the screen width.
-    """
-    pattern = re.compile(r"(error|warning|success)", re.IGNORECASE)
-    raw_lines = text.splitlines()
-    max_rows, max_cols = stdscr.getmaxyx()
+
+STATUS_COLORS = re.compile(
+    r"\b(?P<error>Error|Failed\w*|CrashLoopBackOff|OOMKilled|ErrImagePull|ImagePullBackOff|NotReady|Evicted)"
+    r"\b|\b(?P<warning>Warning|Pending|Unknown|Terminating|ContainerCreating)\b"
+    r"|\b(?P<success>Success|Running|Completed|Normal|Bound|Succeeded)\b", re.I)
+
+
+def display_text(stdscr, title, text, *, reload_view=None, dashboard=False, auto_seconds=0):
+    """Scroll and search a view. Only read-only callbacks can be refreshed."""
+    interval = 10 if dashboard else auto_seconds
+    start, query, width = 0, "", 0
+    updated = time.monotonic()
     lines = []
-    for line in raw_lines:
-        wrapped = textwrap.wrap(line, width=max_cols - 2)
-        if wrapped:
-            lines.extend(wrapped)
-        else:
-            lines.append(line)
-    current_line = 0
-    display_height = max_rows - 2
-
     while True:
-        stdscr.clear()
-        safe_addstr(stdscr, 0, 0, title, curses.A_BOLD | curses.A_UNDERLINE)
-        for i in range(display_height):
-            if current_line + i < len(lines):
-                line = lines[current_line + i]
-                col = 0
-                pos = 0
-                for match in pattern.finditer(line):
-                    start, end = match.span()
-                    if start > pos:
-                        safe_addstr(stdscr, i + 1, col, line[pos:start][:max_cols - col - 1])
-                        col += len(line[pos:start])
-                    word = match.group(0).lower()
-                    if word == "error":
-                        color = curses.color_pair(1)
-                    elif word == "warning":
-                        color = curses.color_pair(2)
-                    elif word == "success":
-                        color = curses.color_pair(3)
-                    else:
-                        color = curses.A_NORMAL
-                    keyword = line[start:end]
-                    if col < max_cols - 1:
-                        safe_addstr(stdscr, i + 1, col, keyword[:max_cols - col - 1], color)
-                        col += len(keyword)
-                    pos = end
-                if pos < len(line) and col < max_cols - 1:
-                    safe_addstr(stdscr, i + 1, col, line[pos:][:max_cols - col - 1])
-        safe_addstr(stdscr, max_rows - 1, 0, "Up/Down: scroll  PageUp/PageDown: page  End: jump to end  '/': search  Any other key: exit", curses.A_DIM)
+        rows, cols = stdscr.getmaxyx()
+        if cols != width:
+            width = cols
+            lines = []
+            for line in text.splitlines():
+                lines.extend(textwrap.wrap(line, width=max(1, width - 2), drop_whitespace=False) or [""])
+        stdscr.erase()
+        top = draw_title(stdscr, title)
+        height = max(1, rows - top - 1)
+        end = max(0, len(lines) - height)
+        start = min(end, max(0, start))
+        for y, line in enumerate(lines[start:start + height], top):
+            safe_addstr(stdscr, y, 0, line)
+            for match in STATUS_COLORS.finditer(line):
+                safe_addstr(stdscr, y, match.start(), match[0], curses.color_pair(match.lastindex))
+        hint = "Q back"
+        if dashboard:
+            hint += "  L logs  D describe"
+        if reload_view:
+            hint += f"  R refresh  A auto:{str(interval)+'s' if interval else 'off'}"
+        hint += "  / search  N next  arrows/PgUp/PgDn"
+        safe_addstr(stdscr, rows - 1, 0, hint[:cols-1], curses.A_DIM)
         stdscr.refresh()
-        key = stdscr.getch()
-        if key == curses.KEY_UP and current_line > 0:
-            current_line -= 1
-        elif key == curses.KEY_DOWN and current_line < len(lines) - display_height:
-            current_line += 1
-        elif key == curses.KEY_NPAGE:
-            current_line = min(current_line + display_height, max(0, len(lines) - display_height))
-        elif key == curses.KEY_PPAGE:
-            current_line = max(current_line - display_height, 0)
-        elif key == curses.KEY_END:
-            current_line = max(0, len(lines) - display_height)
-        elif key == ord('/'):
-            safe_addstr(stdscr, max_rows - 1, 0, "Enter search query: ", curses.A_BOLD)
-            stdscr.refresh()
-            query = get_user_input(stdscr, "")
-            found = False
-            for idx in range(current_line, len(lines)):
-                if query.lower() in lines[idx].lower():
-                    current_line = idx
-                    found = True
-                    break
-            if not found:
-                safe_addstr(stdscr, max_rows - 2, 0, "Not found", curses.A_BOLD)
-                stdscr.refresh()
-                curses.napms(1000)
+        if interval:
+            stdscr.timeout(max(1, int((updated + interval - time.monotonic()) * 1000)))
+        try:
+            key = stdscr.getch()
+        finally:
+            stdscr.timeout(-1)
+        if key == curses.KEY_RESIZE:
+            continue
+        if key in (curses.KEY_UP, curses.KEY_DOWN, curses.KEY_PPAGE, curses.KEY_NPAGE):
+            start += {curses.KEY_UP: -1, curses.KEY_DOWN: 1,
+                      curses.KEY_PPAGE: -height, curses.KEY_NPAGE: height}[key]
+        elif key in (curses.KEY_END, curses.KEY_HOME):
+            start = end if key == curses.KEY_END else 0
+        elif key in (ord('/'), ord('n'), ord('N')):
+            if key == ord('/'):
+                query = get_user_input(stdscr, "Search: ").casefold()
+            if query and lines:
+                begin = start + (key != ord('/'))
+                for offset in range(len(lines)):
+                    idx = (begin + offset) % len(lines)
+                    if query in lines[idx].casefold():
+                        start = idx
+                        break
+                else:
+                    curses.beep()
+        elif reload_view and key in (ord('a'), ord('A')):
+            interval = {0: 5, 5: 10, 10: 0}[interval]
+            updated = time.monotonic()
+        elif reload_view and key in (-1, ord('r'), ord('R')):
+            text = reload_view()
+            updated, width = time.monotonic(), 0
+        elif dashboard and key in map(ord, "lLdD"):
+            return chr(key).lower()
         else:
-            break
+            return
+
 
 def login_menu(stdscr, title, environments, jump_hosts):
     database = title == "jumphost DB"
@@ -833,6 +959,9 @@ def interactive_session(stdscr, command, *, database=False):
         try:
             if database:
                 print("Connecting to the database through Azure SSH...", flush=True)
+            elif ACTIVE_SCOPE:
+                app, kind, namespace, context = ACTIVE_SCOPE
+                print(f"{kind.upper()}  {app}  |  {namespace}  |  {context or 'current context'}", flush=True)
             result = subprocess.run(command, check=True)
             if not database:
                 return
@@ -1000,7 +1129,113 @@ def list_vwan_vpn(stdscr):
         output = f"Error executing az command: {e}"
     display_text(stdscr, "vwan - vpn (s2s connections)", f"command: {az_cmd}\n\noutput:\n{output}")
 
+def namespace_state(app, kind, selected=None):
+    """Persist only namespace names, never repository URLs or credentials."""
+    path = os.path.join(BASE_DIR, ".idetui-namespaces.json")
+    key = json.dumps([app, kind])
+    try:
+        try:
+            with open(path, encoding="utf-8") as file:
+                state = json.load(file)
+        except (FileNotFoundError, ValueError):
+            state = {}
+        if not isinstance(state, dict):
+            state = {}
+        if selected is None:
+            return state.get(key)
+        state[key] = selected
+        with tempfile.NamedTemporaryFile(mode="w", dir=BASE_DIR, delete=False) as file:
+            json.dump(state, file)
+        os.replace(file.name, path)
+    except OSError:
+        return None
+
+
+def compare_environments(stdscr, app, left, entries, namespace, repo, jump_hosts):
+    kind = left[0]
+    other = [entry for entry in entries if entry[0] != kind]
+    if not other:
+        return display_text(stdscr, "Compare", "No other environment configured for this application.")
+    right = select_option(stdscr, "Compare with", other, lambda entry: entry[0], include_back=True)
+    if right == "Go Back":
+        return
+    show_progress(stdscr, f"Loading {right[0]} repository...")
+    other_repo = clone_or_pull_repo(app, right[0], right[1])
+    choices = find_kubernetes_namespaces(other_repo)
+    if not choices:
+        return display_text(stdscr, "Compare", "No namespaces found in the target repository.")
+    other_ns = select_option(stdscr, f"Namespace in {right[0]}", choices, str,
+                             include_back=True, search_enabled=True, initial=namespace)
+    if other_ns == "Go Back":
+        return
+    show_progress(stdscr, "Comparing Git and live resources...")
+    result = [f"Left: {kind}/{namespace}   ->   Right: {right[0]}/{other_ns}", ""]
+    before, skipped_a = kube.git_snapshot(repo, namespace)
+    after, skipped_b = kube.git_snapshot(other_repo, other_ns)
+    result.extend(["GIT  (local checkouts)", kube.differences(before, after)])
+    if skipped_a or skipped_b:
+        result.append(f"Warning: skipped unreadable files: {skipped_a} left, {skipped_b} right")
+    for resource in ("deployments", "configmaps"):
+        result.append(f"\nLIVE  {resource}")
+        snapshots = []
+        for entry, ns in ((left, namespace), (right, other_ns)):
+            try:
+                host = resolve_jump_host(entry[2], jump_hosts)
+                output = run_kubectl(host, entry[3], ns, "get", resource, "-o", "json")
+                snapshots.append(kube.snapshot(json.loads(output)["items"]))
+            except (RuntimeError, ValueError, KeyError) as exc:
+                result.append(f"Warning: {entry[0]} unavailable: {exc}")
+                break
+        if len(snapshots) == 2:
+            result.append(kube.differences(*snapshots))
+    display_text(stdscr, "Environment comparison", "\n".join(result))
+
+
+def kubernetes_menu(stdscr, app, entry, entries, namespace, repo, jump_hosts):
+    global ACTIVE_SCOPE
+    kind, _, target, context = entry
+    groups = ["Health dashboard", *kube.GROUPS, "resource usage", "Compare environments"]
+    group = None
+    previous = None
+    host = None
+    while True:
+        if group is None:
+            selected = select_option(stdscr, "Kubernetes", groups, str, include_back=True,
+                                     initial=previous)
+            if selected == "Go Back":
+                return
+            previous = selected
+            if selected in kube.GROUPS:
+                group = selected
+                continue
+            action = selected
+        else:
+            action = select_option(stdscr, group, kube.GROUPS[group], str, include_back=True)
+            if action == "Go Back":
+                group = None
+                continue
+        try:
+            if action == "Compare environments":
+                compare_environments(stdscr, app, (kind, entry[1], target, context), entries, namespace, repo, jump_hosts)
+            else:
+                show_progress(stdscr, f"Loading {action}...")
+                host = host or resolve_jump_host(target, jump_hosts)
+                if not context:
+                    context = run_kubectl(host, None, namespace, "config", "current-context")
+                    if not context or "\n" in context:
+                        context = None
+                        raise RuntimeError("Unable to identify current kubectl context.")
+                    ACTIVE_SCOPE = (app, kind, namespace, context)
+                kubernetes_action(stdscr, action, host, context, namespace)
+        except (RuntimeError, ValueError, KeyError) as exc:
+            host = None
+            display_text(stdscr, "Kubernetes error", str(exc))
+        except KeyboardInterrupt:
+            continue
+
+
 def main(stdscr):
+    global ACTIVE_SCOPE
     curses.start_color()
     curses.init_pair(1, curses.COLOR_RED, curses.COLOR_BLACK)
     curses.init_pair(2, curses.COLOR_YELLOW, curses.COLOR_BLACK)
@@ -1078,19 +1313,17 @@ def main(stdscr):
                 display_text(stdscr, "Namespace scan",
                              f"Git succeeded in {repo_dir}. No Kubernetes Namespace definitions found in YAML files.")
                 break
-            jumphost = None
-
+            selected_namespace = None
             while True:
-                selected_namespace = select_option(
-                    stdscr,
-                    "select a kubernetes namespace",
-                    namespaces,
-                    lambda e: e.lower(),
-                    include_back=True,
-                    search_enabled=True
-                )
-                if selected_namespace == "Go Back":
-                    break
+                if selected_namespace is None:
+                    selected_namespace = select_option(
+                        stdscr, f"{selected_main} / {selected_env_type} / namespace",
+                        namespaces, str, include_back=True, search_enabled=True,
+                        initial=namespace_state(selected_main, selected_env_type))
+                    if selected_namespace == "Go Back":
+                        break
+                    namespace_state(selected_main, selected_env_type, selected_namespace)
+                    ACTIVE_SCOPE = (selected_main, selected_env_type, selected_namespace, context)
                 selected_option = select_option(
                     stdscr,
                     "select an option",
@@ -1099,27 +1332,12 @@ def main(stdscr):
                     include_back=True
                 )
                 if selected_option == "Go Back":
-                    break
+                    ACTIVE_SCOPE = None
+                    selected_namespace = None
+                    continue
                 if selected_option == "kubernetes":
-                    kubernetes_actions = ["show pods", "show events", "show logs", "describe pod", "exec bash",
-                                          "show deployments", "scale deployments"]
-                    while True:
-                        action = select_option(
-                            stdscr,
-                            f"kubernetes actions for '{selected_namespace}'",
-                            kubernetes_actions,
-                            lambda e: e,
-                            include_back=True
-                        )
-                        if action == "Go Back":
-                            break
-                        try:
-                            if not jumphost:
-                                jumphost = resolve_jump_host(jumphost_key, jump_hosts)
-                            kubernetes_action(stdscr, action, jumphost, context, selected_namespace)
-                        except RuntimeError as exc:
-                            jumphost = None
-                            display_text(stdscr, "Kubernetes error", str(exc))
+                    kubernetes_menu(stdscr, selected_main, selected_env_type_tuple, env_options,
+                                    selected_namespace, repo_dir, jump_hosts)
                 elif selected_option == "databases":
                     conf_path = find_application_conf(repo_dir, selected_namespace)
                     smdp_path = find_smdp_yaml(repo_dir, selected_namespace)

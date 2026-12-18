@@ -78,6 +78,7 @@ class AzureTests(unittest.TestCase):
     @patch("tui.select_option", return_value="api")
     @patch("tui.run_az", return_value="api")
     def test_actions(self, az, select, read, display):
+        select.side_effect = lambda screen, title, choices, *args, **kwargs: choices[-1]
         for action, command in [
             ("show pods", "get pods --no-headers"),
             ("show deployments", "get deploy -o wide"),
@@ -91,7 +92,7 @@ class AzureTests(unittest.TestCase):
 
     @patch("tui.interactive_session")
     @patch("tui.select_option", return_value="api-1")
-    @patch("tui.run_az", return_value="api-1\napi-2")
+    @patch("tui.run_az", side_effect=["api-1\napi-2", "main", "api-1\napi-2"])
     def test_exec_bash(self, az, select, session):
         tui.kubernetes_action(None, "exec bash", "10.0.0.1", "my ctx", "dev")
         self.assertEqual(select.call_args.args[2], ["api-1", "api-2"])
@@ -439,7 +440,7 @@ class VMStatusTests(unittest.TestCase):
                 choices.append("Cancel" if outcome == "cancel" else "Start vm / rg / sub")
             choices.extend(["Go Back", "Go Back"])
             with patch("tui.jumphost_inventory", return_value=([row], [])), \
-                 patch("tui.select_option", side_effect=choices), patch("tui.vm_progress"), \
+                 patch("tui.select_option", side_effect=choices), patch("tui.show_progress"), \
                  patch("tui.display_text") as error, patch("tui.run_az") as az, \
                  patch("tui.vm_details", side_effect=[current, dict(vm, state="VM running")]):
                 tui.jumphost_status(Mock(), self.env, {})
