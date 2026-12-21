@@ -1,0 +1,45 @@
+window, .surface { background: #f3f6fa; color: #172941; font-family: "Noto Sans", sans-serif; font-size: 14px; }
+label {color: inherit;}
+.rail {background: #102238; color: #deeaf5; padding: 26px 16px 18px;}
+.brand {font-size: 24px; font-weight: 800; color: white; margin-left: 9px;}
+.brandmark {background:#42dfbd; color:#0d2b37; border-radius: 10px; padding: 8px; font: bold 16px monospace;}
+.railcaption {color:#8aa3bd; font-size:11px; font-weight:bold; letter-spacing: 1.3px; margin:22px 10px 6px;}
+.railnote {color:#99b2ca; font-size:12px; margin:8px;}
+button {background-image:none; box-shadow:none; text-shadow:none; border: 1px solid #d6e0e9; background:#fff; color:#22374d; border-radius:8px; padding:9px 14px; font-weight:600;}
+button:hover {background:#ecf6ff; border-color:#81a9d8;}
+button:focus {border-color:#3f85cf;}
+button:disabled {opacity:.55;}
+button.nav {background:transparent; color:#c3d3e4; border:0; padding:12px; font-weight:500;}
+button.nav:hover {background:#223b56; color:white;}
+button.nav.active {color:#77f2d5; background:#1b4051;}
+button.primary {background:#155bc2; color:white; border-color:#155bc2;}
+button.primary:hover {background:#124797;}
+button.danger {background:#b12f3e; border-color:#a42132; color:white;}
+button.danger:hover {background:#91192d;}
+.top {background:#fff; padding:13px 28px; border-bottom:1px solid #dbe3ec;}
+.muted {color:#597088; font-weight:400; font-size:13px;}
+.kicker {color:#007968; font-size:11px; font-weight:800; letter-spacing:1.4px;}
+.headline {font-size:26px; font-weight:800; color:#172941;}
+.section {font-size:16px; font-weight:700; color:#172941;}
+.body {padding:24px 30px 20px;}
+.pill {background:#e2f6ef; color:#006853; font-size:12px; font-weight:bold; border-radius:6px; padding:5px 10px;}
+.prod {background:#ffeaec; color:#a51c36;}
+.neutral {background:#e9f1fc; color:#295f9e;}
+.panel {background:white; border-radius:12px; border:1px solid #dce5ed; padding:17px;}
+.tile {background:white; padding:17px; border:1px solid #dbe3ec; border-radius:11px;}
+.tile:hover {background:#f8fcff; border-color:#5198df;}
+.glyph {background:#e8f1ff; color:#225eba; border-radius:9px; padding:10px;}
+.glyph.green {background:#dcf7ee; color:#00745e;}
+.glyph.purple {background:#efeafe; color:#6c4ac4;}
+.arrow {color:#6e8298;}
+entry {background:white; color:#14273e; border:1px solid #cdd9e7; border-radius:8px; min-height:34px; padding:3px 11px;}
+entry:focus {border-color:#216ccc;}
+.list {background:white; border:1px solid #dbe4ed; border-radius:10px;}
+.list row {padding:12px 14px; border-bottom:1px solid #edf1f5; color:#1e344e;}
+.list row:hover {background:#f1f8ff;}
+.list row:selected {background:#dfedff; color:#124988;}
+.output, .output text {background:#112338; color:#e4edf8; font: 14px "DejaVu Sans Mono", monospace;}
+.output text selection {background:#3264a4; color:#fff;}
+.terminal {background:#102238; padding:12px;}
+.warning {color:#992e37;}
+.glyph.amber {background:#fff1d9; color:#aa6000;}

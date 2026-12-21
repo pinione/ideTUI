@@ -1,3 +1,5 @@
+import argparse
+import sys
 import ipaddress
 import time
 import tempfile
@@ -17,6 +19,10 @@ import kube
 
 CONFIG_FILE = "config.ini"
 BASE_DIR = os.path.expanduser("~/env_repos")  # Base directory for repositories
+
+class DesktopPort:
+    """Marker for a desktop front end using the same controller as curses."""
+
 
 def safe_addstr(win, y, x, string, attr=curses.A_NORMAL):
     """Safely adds a string to a curses window, ignoring errors if text doesn't fit."""
@@ -147,6 +153,8 @@ def select_option(stdscr, title, options, get_label, include_back=False, include
     Displays a scrollable selection menu.
     Optional parameter skip_items is a list of items that are visible but not selectable.
     """
+    if isinstance(stdscr, DesktopPort):
+        return stdscr.select(title, options, get_label, include_back, include_exit, skip_items, initial)
     skip_items = skip_items or []
     curses.curs_set(0)
     stdscr.clear()
@@ -577,6 +585,8 @@ def vm_actions(vm):
 
 
 def show_progress(stdscr, message):
+    if isinstance(stdscr, DesktopPort):
+        return stdscr.progress(message)
     stdscr.clear()
     draw_title(stdscr, message)
     stdscr.refresh()
@@ -787,7 +797,10 @@ def kubernetes_action(stdscr, action, host, context, namespace):
     if action == "rollout history":
         return view(title, lambda: execute("rollout", "history", ref))
     if action == "scale deployments":
-        replicas = get_user_input(stdscr, f"{name} / number of replicas: ").strip()
+        replicas = get_user_input(stdscr, f"{name} / number of replicas: ")
+        if replicas is None:
+            return
+        replicas = replicas.strip()
         if not re.fullmatch("[0-9]+", replicas):
             return display_text(stdscr, action, "Enter a non-negative integer.")
         command = ["scale", resource, name, f"--replicas={replicas}"]
@@ -819,6 +832,8 @@ def kubernetes_action(stdscr, action, host, context, namespace):
 
 def get_user_input(stdscr, prompt):
     """Read on a clean terminal line, including during search."""
+    if isinstance(stdscr, DesktopPort):
+        return stdscr.prompt(prompt)
     rows, width = stdscr.getmaxyx()
     stdscr.move(rows - 1, 0)
     stdscr.clrtoeol()
@@ -839,6 +854,8 @@ STATUS_COLORS = re.compile(
 def display_text(stdscr, title, text, *, reload_view=None, dashboard=False, auto_seconds=0):
     """Scroll and search a view. Only read-only callbacks can be refreshed."""
     interval = 10 if dashboard else auto_seconds
+    if isinstance(stdscr, DesktopPort):
+        return stdscr.view(title, text, reload_view, dashboard, interval)
     start, query, width = 0, "", 0
     updated = time.monotonic()
     lines = []
@@ -953,6 +970,8 @@ def azure_login_command(target, jump_hosts):
 
 
 def interactive_session(stdscr, command, *, database=False):
+    if isinstance(stdscr, DesktopPort):
+        return stdscr.terminal(command, database)
     curses.def_prog_mode()
     curses.endwin()
     try:
@@ -1093,6 +1112,8 @@ def az_login(stdscr):
     """
     Suspends curses mode and runs 'az login --use-device-code' interactively.
     """
+    if isinstance(stdscr, DesktopPort):
+        return stdscr.terminal(["az", "login", "--use-device-code"], False)
     curses.endwin()  # suspend curses so the terminal behaves normally
     try:
         subprocess.run("az login --use-device-code", shell=True)
@@ -1236,10 +1257,18 @@ def kubernetes_menu(stdscr, app, entry, entries, namespace, repo, jump_hosts):
 
 def main(stdscr):
     global ACTIVE_SCOPE
+    ACTIVE_SCOPE = None
+    if isinstance(stdscr, DesktopPort):
+        return application(stdscr)
     curses.start_color()
     curses.init_pair(1, curses.COLOR_RED, curses.COLOR_BLACK)
     curses.init_pair(2, curses.COLOR_YELLOW, curses.COLOR_BLACK)
     curses.init_pair(3, curses.COLOR_GREEN, curses.COLOR_BLACK)
+    return application(stdscr)
+
+
+def application(stdscr):
+    global ACTIVE_SCOPE
 
     try:
         environments, warnings = load_config()
@@ -1252,6 +1281,8 @@ def main(stdscr):
     if warnings:
         display_text(stdscr, os.path.abspath(CONFIG_FILE), "\n".join(warnings))
 
+    if isinstance(stdscr, DesktopPort):
+        stdscr.environments = environments
     env_list = list(environments.keys())
     divider = "--------------------"
     main_menu = env_list + [divider, "jumphost", "jumphost DB", "jumphost status", "jumphost jit",
@@ -1300,9 +1331,7 @@ def main(stdscr):
             if selected_env_type_tuple == "Go Back":
                 break
             selected_env_type, selected_git_repo, jumphost_key, context = selected_env_type_tuple
-            stdscr.clear()
-            safe_addstr(stdscr, 2, 2, "cloning or pulling repository...", curses.A_BOLD)
-            stdscr.refresh()
+            show_progress(stdscr, "Cloning or pulling repository...")
             try:
                 repo_dir = clone_or_pull_repo(selected_main, selected_env_type, selected_git_repo)
             except RuntimeError as exc:
@@ -1396,4 +1425,14 @@ def main(stdscr):
     # End of main menu loop.
 
 if __name__ == "__main__":
-    curses.wrapper(main)
+    parser = argparse.ArgumentParser(description="ideTUI operations console")
+    parser.add_argument("-gui", "--gui", action="store_true", help="Open the Linux GTK desktop interface")
+    if parser.parse_args().gui:
+        try:
+            import desktop
+        except (ImportError, ValueError) as exc:
+            sys.exit(f"GUI requires PyGObject, GTK 3 and VTE 2.91 ({exc}). "
+                     "See README.md for Linux installation instructions.")
+        desktop.run(sys.modules[__name__])
+    else:
+        curses.wrapper(main)
