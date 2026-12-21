@@ -88,6 +88,14 @@ class DesktopTests(unittest.TestCase):
         buf = self.widgets(self.desktop.Gtk.TextView)[0].get_buffer()
         self.assertEqual(buf.get_text(*buf.get_selection_bounds(), False), "second")
 
+    def test_shared_gui_tile(self):
+        rows = [(name, name) for name in ("kubernetes", "databases", "GUI", "shared GUI")]
+        self.ui.menu("select an option", rows, True, None)
+        grid = self.widgets(self.desktop.Gtk.Button)[0].get_parent()
+        self.assertIsNot(grid.get_child_at(0, 1), grid.get_child_at(1, 1))
+        grid.get_child_at(1, 1).clicked()
+        self.ui.finish.assert_called_once_with("shared GUI")
+
     def test_application_links_tile(self):
         rows = [(name, name) for name in ("kubernetes", "databases", "GUI")]
         self.ui.menu("select an option", rows, True, None)

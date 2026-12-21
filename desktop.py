@@ -31,6 +31,7 @@ ICONS = {
     "resource usage": "utilities-system-monitor-symbolic", "Compare environments": "view-dual-symbolic",
     "kubernetes": "network-workgroup-symbolic", "databases": "drive-harddisk-symbolic",
     "GUI": "web-browser-symbolic",
+    "shared GUI": "web-browser-symbolic",
 }
 REFRESH = object()
 
@@ -341,7 +342,7 @@ class Desktop:
                 add(content, label(text[:1].upper() + text[1:], "section"), True)
                 add(content, icon("go-next-symbolic", "arrow"))
                 tile.connect("clicked", lambda _, value=item: choose(value))
-                grid.attach(tile, i % 2, i // 2, 2 if text == "GUI" else 1, 1)
+                grid.attach(tile, i % 2, i // 2, 2 if text == "GUI" and len(rows) == 3 else 1, 1)
             return
         self.listing(rows, choose, initial)
 
