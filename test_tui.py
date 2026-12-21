@@ -267,6 +267,18 @@ class LoginTests(unittest.TestCase):
         run.assert_called_once_with(["az", "ssh", "vm", "--ip", "10.0.0.1"], check=True)
         curses.reset_prog_mode.assert_called_once()
 
+    def test_shared_login_ip(self, select, run, curses):
+        select.side_effect = lambda screen, title, choices, *args, **kwargs: choices[0]
+        env = {"App": [("prod", "repo", "10.0.0.1", None),
+                       ("preprod", "repo", "10.0.0.1", None)],
+               "Other": [("prod", "repo", "user@10.0.0.1", None),
+                         ("dev", "repo", "10.0.0.2", None)]}
+        tui.login_menu(curses.window, "jumphost", env, {})
+        choices = select.call_args.args[2]
+        self.assertEqual([item[1] for item in choices], ["10.0.0.1", "10.0.0.2"])
+        self.assertEqual(choices[0][0], "App / prod | App / preprod | Other / prod (10.0.0.1)")
+        run.assert_called_once_with(["az", "ssh", "vm", "--ip", "10.0.0.1"], check=True)
+
     def test_database(self, select, run, curses):
         env = {"App": [("prod", "repo", "10.0.0.1", None)]}
         with tempfile.TemporaryDirectory() as repo:

@@ -57,7 +57,7 @@ Run `az login` first. Use the existing JIT menu if the VM requires temporary acc
 Both login menus open an interactive Azure SSH session without cloning repositories.
 Type `exit` to return to the main menu.
 
-- **jumphost** lists application names and environment types from `[environments]`.
+- **jumphost** shows one entry per configured IP, listing all matching applications and environment types from `[environments]`.
   The fourth field is an IP or a key from `[jump-hosts]`. The optional fifth field
   selects a kubectl context.
 - **jumphost DB** lists configured environments and engines. Select MySQL or
