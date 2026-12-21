@@ -407,22 +407,22 @@ class VMStatusTests(unittest.TestCase):
     @patch("tui.run_az")
     def test_inventory(self, az):
         import json
-        self.env["Other"] = [("prod", "repo", "10.0.0.1", None)]
+        self.env["App"].append(("preprod", "repo2", "10.0.0.1", None))
         az.return_value = json.dumps(self.vm)
         rows, errors = tui.jumphost_inventory(self.env, {
-            "jump": ("sub", "rg", "vm", "region", "PROD"),
+            "jump": ("sub", "rg", "vm", "region", "APP"),
             "unused": ("sub", "rg", "extra", "region", "preprod")})
         self.assertEqual(errors, [])
-        self.assertEqual(rows[0][:3], ("App / prod, Other / prod", "10.0.0.1", "sub"))
+        self.assertEqual(rows[0][:3], ("App", "10.0.0.1", "sub"))
         az.assert_called_once_with("vm", "show", "--show-details", "--subscription", "sub",
                                    "--resource-group", "rg", "--name", "vm",
                                    "--query", tui.VM_FIELDS, "-o", "json")
 
     @patch("tui.vm_details")
-    def test_full_label_precedence_and_public_ip(self, details):
+    def test_application_only_and_public_ip(self, details):
         details.return_value = dict(self.vm, private=None, public="10.0.0.11, 10.0.0.1")
         rows, errors = tui.jumphost_inventory(self.env, {
-            "specific": ("sub", "rg", "vm", "region", "app-PROD"),
+            "specific": ("sub", "rg", "vm", "region", "App"),
             "general": ("sub", "rg", "wrong", "region", "prod")})
         self.assertEqual(errors, [])
         self.assertEqual(len(rows), 1)
@@ -445,7 +445,7 @@ class VMStatusTests(unittest.TestCase):
     def test_unmapped_env_never_scans_azure(self, az):
         rows, errors = tui.jumphost_inventory(self.env, {})
         self.assertEqual(rows, [])
-        self.assertIn("App prod", errors[0])
+        self.assertIn("fifth field to App.", errors[0])
         az.assert_not_called()
 
     @patch("tui.vm_details")
@@ -453,10 +453,27 @@ class VMStatusTests(unittest.TestCase):
         self.env["Other"] = [("dev", "repo", "jump1", None)]
         details.side_effect = [RuntimeError("Access denied"), self.vm]
         rows, errors = tui.jumphost_inventory(self.env, {
-            "bad": ("sub", "rg", "bad", "", "prod"),
-            "jump1": ("sub", "rg", "vm", "", "")})
+            "bad": ("sub", "rg", "bad", "", "App"),
+            "jump1": ("sub", "rg", "vm", "", "Other")})
         self.assertIn("Access denied", errors[0])
         self.assertEqual(rows[0][1], "jump1")
+
+    @patch("tui.vm_details")
+    def test_ignore_type_and_combined_label(self, details):
+        env = {"Uttobi1": [("Prod", "repo", "10.0.0.1", None),
+                           ("Preprod", "repo2", "10.0.0.1", None)]}
+        hosts = {"prod": ("sub", "rg", "wrong", "", "prod"),
+                 "combined": ("sub", "rg", "wrong2", "", "Uttobi1 Prod")}
+        rows, errors = tui.jumphost_inventory(env, hosts)
+        self.assertFalse(rows)
+        self.assertEqual(len(errors), 1)
+        details.assert_not_called()
+        hosts["shared"] = ("sub", "rg", "vm", "", "Uttobi 1")
+        details.return_value = self.vm
+        rows, errors = tui.jumphost_inventory(env, hosts)
+        self.assertEqual(errors, [])
+        self.assertEqual(rows, [("Uttobi1", "10.0.0.1", "sub", self.vm)])
+        details.assert_called_once_with("--subscription", "sub", "--resource-group", "rg", "--name", "vm")
 
     def test_allowed_states(self):
         for state in ("VM running", "VM starting", "VM stopping", "VM deallocating", None):

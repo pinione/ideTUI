@@ -31,7 +31,7 @@ Example config.ini entries (replace sample values and merge existing sections):
 env1 = MyApp, prod, https://github.com/example/repo.git, jump1
 
 [jump-hosts]
-jump1 = subscription, resourceGroup, vmName, francecentral
+jump1 = subscription, resourceGroup, vmName, francecentral, MyApp
 
 [db-ssh]
 MyApp prod = dbadmin@db-tools.internal
@@ -70,21 +70,23 @@ out of config.ini.
 
 ## Jump host power status
 
-Open **jumphost status** after Azure login. For IP or user@IP entries the
-fifth field in [jump-hosts] associates an environment with an Azure VM.
+Open **jumphost status** after Azure login. Match the first field in
+`[environments]` with the fifth field in `[jump-hosts]`. Only the application
+name is used for this match. Spaces and case are ignored. Both environment
+types below use a single VM lookup and share one status row.
 
 ```ini
 [environments]
-env1 = MyApp, prod, https://github.com/example/repo.git, 10.0.0.11
+env1 = Uttobi1, prod, https://example.org/prod.git, 10.0.0.10
+env2 = Uttobi1, preprod, https://example.org/test.git, 10.0.0.10
 
 [jump-hosts]
-jump1 = subscription, resourceGroup, vmName, francecentral, MyApp prod
+jump1 = subscription, resourceGroup, vmName, francecentral, Uttobi1
 ```
 
-A full application and type match takes priority. The application name alone
-or the type alone (e.g. prod) can also identify candidates. Matching ignores
-case and treats spaces, slashes, underscores and hyphens as separators.
-An explicit jump host key in [environments] takes precedence over label matching.
+The fourth environment field still verifies the IP or explicit jump host key.
+For VM status, supply the application name even when using an explicit key.
+Database SSH routes still use the application and environment type together.
 
 The status menu queries each candidate once with az vm show and checks the
 configured IP against its private and public addresses. It never enumerates
