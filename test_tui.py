@@ -57,6 +57,27 @@ class RepositoryTests(unittest.TestCase):
 
 
 class AzureTests(unittest.TestCase):
+    @patch("tui.FORWARD_AGENT", False)
+    @patch("tui.run_az")
+    def test_agent_forwarding(self, az):
+        with tempfile.TemporaryDirectory() as repo:
+            path = Path(repo, "config.ini")
+            with patch.object(tui, "CONFIG_FILE", str(path)):
+                for value in ("true", "false", "invalid", None):
+                    path.write_text(f"[ssh]\nforward_agent = {value}\n" if value else "")
+                    _, warnings = tui.load_config()
+                    self.assertEqual(any("forward_agent" in w for w in warnings), value == "invalid")
+                    flags = ["-A"] if value == "true" else []
+                    self.assertEqual(tui.azure_ssh_options(), ["--", "-A"] if flags else [])
+                    tui.run_kubectl("host", None, "dev", "get", "pods")
+                    az.assert_called_with("ssh", "vm", "--ip", "host", "--", *flags,
+                                          "kubectl -n dev get pods")
+                    route = (["az", "ssh", "vm", "--ip", "host"], "ops@tools")
+                    cmd = tui.database_session(route, tui.mysql_command("db", 3306, "u", "pw", "app"))
+                    self.assertEqual(cmd[:-1], [*route[0], "--", *flags, "-tt"])
+                    self.assertIn("exec ssh -tt ops@tools", cmd[-1])
+
+
     @patch("subprocess.run")
     def test_transport(self, run):
         run.return_value.stdout = "pods\n"
