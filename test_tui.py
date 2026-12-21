@@ -474,3 +474,63 @@ class EventTests(unittest.TestCase):
         self.assertEqual(tui.format_events('{"items":[]}'), "No events found.")
         with self.assertRaises(RuntimeError):
             tui.format_events("invalid")
+
+
+class GuiDomainTests(unittest.TestCase):
+    def test_scoped_deployments(self):
+        with tempfile.TemporaryDirectory() as repo:
+            folder = Path(repo, "dev")
+            folder.mkdir()
+            (folder / "deployment.yaml").write_text("""
+kind: Deployment
+spec:
+  template:
+    spec:
+      containers:
+      - name: api
+        env:
+        - name: FQDN_WHITELIST
+          value: " B.example.org, a.example.org, ,b.example.org.,*.test.org,https://bad.org,bad.org/path"
+      - name: ui
+        env:
+        - {name: FQDN_WHITELIST, value: 'orders.example.org'}
+---
+kind: Deployment
+metadata: {namespace: prod}
+spec:
+  template:
+    spec:
+      containers:
+      - env:
+        - {name: FQDN_WHITELIST, value: prod.example.org}
+""")
+            (Path(repo) / "app.yml").write_text("""
+kind: Deployment
+metadata: {namespace: dev}
+spec:
+  template:
+    spec:
+      containers:
+      - env:
+        - {name: FQDN_WHITELIST, value: alt.example.org}
+      - env:
+        - {name: FQDN_WHITELIST, valueFrom: {secretKeyRef: {name: ref}}}
+""")
+            self.assertEqual(tui.gui_domains(repo, "dev"), [
+                "a.example.org", "alt.example.org", "b.example.org", "orders.example.org"])
+            self.assertEqual(tui.gui_domains(repo, "prod"), ["prod.example.org"])
+            self.assertEqual(tui.gui_domains(repo, "other"), [])
+
+    @patch("tui.show_progress")
+    @patch("tui.display_text")
+    @patch("tui.webbrowser.open_new_tab")
+    @patch("tui.select_option", side_effect=["app.example.org", "Go Back"])
+    @patch("tui.gui_domains", return_value=["app.example.org"])
+    def test_open_browser(self, domains, select, browser, display, progress):
+        tui.gui_menu(None, "repo", "dev")
+        browser.assert_called_once_with("https://app.example.org")
+        display.assert_not_called()
+        browser.return_value = False
+        select.side_effect = ["app.example.org", "Go Back"]
+        tui.gui_menu(None, "repo", "dev")
+        self.assertIn("https://app.example.org", display.call_args.args[-1])

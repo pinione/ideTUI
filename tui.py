@@ -1,6 +1,7 @@
 import argparse
 import sys
 import ipaddress
+import webbrowser
 import time
 import tempfile
 import curses
@@ -354,16 +355,22 @@ def deployment_mysql_command(env):
                          unquote(parts.path.lstrip("/")))
 
 
-def deployment_mysql_records(repo_dir, namespace):
+def deployment_environments(repo_dir, namespace, *, scan_all=False):
     """Keep each container's credentials together, including multi-document manifests."""
-    for root, _, files in os.walk(repo_dir):
-        for filename in sorted(set(files) & {"deployment.yaml", "deployment.yml"}):
+    standard = {"deployment.yaml", "deployment.yml"}
+    for root, dirs, files in os.walk(repo_dir):
+        dirs[:] = [name for name in dirs if name != ".git"]
+        for filename in sorted(files):
+            if filename not in standard and not (scan_all and filename.endswith((".yaml", ".yml"))):
+                continue
             path = os.path.join(root, filename)
+            if scan_all and os.path.islink(path):
+                continue
             in_namespace = namespace in os.path.relpath(root, repo_dir).split(os.sep)
             try:
                 with open(path, encoding="utf-8") as stream:
                     for doc in yaml.safe_load_all(stream):
-                        if not isinstance(doc, dict) or doc.get("kind", "Deployment") != "Deployment":
+                        if not isinstance(doc, dict) or doc.get("kind", "Deployment" if filename in standard else None) != "Deployment":
                             continue
                         metadata = doc.get("metadata") or {}
                         ns = metadata.get("namespace")
@@ -373,13 +380,56 @@ def deployment_mysql_records(repo_dir, namespace):
                         for container in containers:
                             env = {item["name"]: item.get("value") for item in container.get("env") or []
                                    if isinstance(item, dict) and "name" in item}
-                            if "DB_URL" not in env:
-                                continue
                             label = container.get("name", "container")
-                            yield f"{path} ({label})", deployment_mysql_command(env)
+                            yield f"{path} ({label})", env
             except (OSError, yaml.YAMLError, UnicodeError, AttributeError, TypeError):
                 if in_namespace:
-                    yield path, "Cannot read deployment configuration."
+                    yield path, None
+
+
+def deployment_mysql_records(repo_dir, namespace):
+    for label, env in deployment_environments(repo_dir, namespace):
+        if env is None:
+            yield label, "Cannot read deployment configuration."
+        elif "DB_URL" in env:
+            yield label, deployment_mysql_command(env)
+
+
+def gui_domains(repo_dir, namespace):
+    domains = set()
+    for _, env in deployment_environments(repo_dir, namespace, scan_all=True):
+        value = (env or {}).get("FQDN_WHITELIST")
+        if not isinstance(value, str):
+            continue
+        for item in value.split(","):
+            host = item.strip().lower().removesuffix(".")
+            labels = host.split(".")
+            if (len(host) <= 253 and len(labels) >= 2 and not labels[-1].isdigit()
+                    and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
+                            for part in labels)):
+                domains.add(host)
+    return sorted(domains)
+
+
+def gui_menu(stdscr, repo_dir, namespace):
+    show_progress(stdscr, "Reading FQDN_WHITELIST from deployments...")
+    domains = gui_domains(repo_dir, namespace)
+    if not domains:
+        display_text(stdscr, "GUI", f"No valid domains in FQDN_WHITELIST for {namespace}. "
+                     "Check literal env values in Deployment YAML. valueFrom is not resolved.")
+        return
+    while True:
+        host = select_option(stdscr, "GUI / " + namespace, domains, str,
+                             include_back=True, search_enabled=True)
+        if host == "Go Back":
+            return
+        url = "https://" + host
+        try:
+            if webbrowser.open_new_tab(url):
+                continue
+        except (webbrowser.Error, OSError):
+            pass
+        display_text(stdscr, "Browser unavailable", f"Could not open the default browser. Open {url} manually.")
 
 
 def deployment_mysql_entries(repo_dir, namespace):
@@ -1356,8 +1406,8 @@ def application(stdscr):
                 selected_option = select_option(
                     stdscr,
                     "select an option",
-                    ["kubernetes", "databases"],
-                    lambda e: e.lower(),
+                    ["kubernetes", "databases", "GUI"],
+                    str,
                     include_back=True
                 )
                 if selected_option == "Go Back":
@@ -1367,6 +1417,8 @@ def application(stdscr):
                 if selected_option == "kubernetes":
                     kubernetes_menu(stdscr, selected_main, selected_env_type_tuple, env_options,
                                     selected_namespace, repo_dir, jump_hosts)
+                elif selected_option == "GUI":
+                    gui_menu(stdscr, repo_dir, selected_namespace)
                 elif selected_option == "databases":
                     conf_path = find_application_conf(repo_dir, selected_namespace)
                     smdp_path = find_smdp_yaml(repo_dir, selected_namespace)

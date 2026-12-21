@@ -168,3 +168,22 @@ ConfigMaps in each cluster. Images show both versions. Changes to environment
 variables, envFrom, resources, command, args and ConfigMap data show field
 names only. Workloads and containers are matched by name. This is a read-only
 comparison of selected fields, not a full manifest diff.
+
+## Application links
+
+Select an application, environment and namespace, then **GUI**. Choose a domain
+to open `https://<domain>` in the workstation's default browser. The list
+stays open for more selections. No new config.ini settings are needed.
+
+The list comes from literal container environment values in Deployment YAML
+in the checked-out Git repository. An explicit metadata.namespace takes
+precedence over the namespace directory. Example container fragment:
+
+```yaml
+env:
+  - name: FQDN_WHITELIST
+    value: "shop.example.org, admin.example.org"
+```
+
+The list is searchable and deduplicated. Use DNS hostnames without schemes,
+ports, wildcards or paths. The scanner does not resolve valueFrom or render templates.
