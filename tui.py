@@ -969,6 +969,7 @@ def display_text(stdscr, title, text, *, reload_view=None, dashboard=False, auto
 def login_menu(stdscr, title, environments, jump_hosts):
     database = title == "jumphost DB"
     choices = []
+    login_hosts = {}
     if database:
         config = configparser.ConfigParser(interpolation=None)
         config.read(CONFIG_FILE)
@@ -976,13 +977,17 @@ def login_menu(stdscr, title, environments, jump_hosts):
         for kind, _, host, _ in entries:
             label = f"{name} / {kind}"
             if not database:
-                choices.append((f"{label} ({host})", host, None, None))
+                address = host.rpartition("@")[2].lower()
+                login_hosts.setdefault(address, {})[label] = None
                 continue
             environment = f"{name} {kind}"
             for client, engine in (("mysql", "MySQL"), ("cqlsh", "Cassandra")):
                 _, target = database_target(config, environment, client)
                 if target:
                     choices.append((f"{label} / {engine} ({target})", host, environment, client))
+    for address, labels in login_hosts.items():
+        description = " | ".join(labels)
+        choices.append((f"{description} ({address})", address, None, None))
     if not choices:
         hint = ("[db-ssh]\nMyApp prod = user@db-tools" if database else
                 "[environments]\nenv1 = MyApp, prod, repo, jump1")
