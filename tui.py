@@ -577,7 +577,7 @@ def vm_ips(vm):
 
 
 def environment_key(value):
-    return re.sub(r"[\s/_-]+", " ", value.strip().casefold())
+    return re.sub(r"\s+", "", value.casefold())
 
 
 def jumphost_inventory(environments, jump_hosts):
@@ -589,20 +589,13 @@ def jumphost_inventory(environments, jump_hosts):
 
     cache, grouped, errors = {}, {}, []
     for app, entries in environments.items():
-        for kind, _, raw_target, _ in entries:
-            target = raw_target.rsplit("@", 1)[-1].lower()
-            label = f"{app} / {kind}"
+        targets = dict.fromkeys(entry[2].rsplit("@", 1)[-1].lower() for entry in entries)
+        for target in targets:
             named = target in jump_hosts
-            if named:
-                candidates = [target]
-            else:
-                candidates = by_environment.get(environment_key(label))
-                if not candidates:
-                    candidates = (by_environment[environment_key(app)] +
-                                  by_environment[environment_key(kind)])
+            candidates = by_environment.get(environment_key(app), [])
             if not candidates:
-                errors.append(f"{label} ({target}): no matching [jump-hosts] entry. "
-                              f"Set its fifth field to {app} {kind}.")
+                errors.append(f"{app} ({target}): no matching [jump-hosts] entry. "
+                              f"Set its fifth field to {app}.")
                 continue
 
             matches = {}
@@ -621,18 +614,18 @@ def jumphost_inventory(environments, jump_hosts):
                 if not vm:
                     continue
                 found_vm = True
-                if named or target in vm_ips(vm):
+                if (key == target if named else target in vm_ips(vm)):
                     matches[vm["id"]] = (sub, vm)
 
             if len(matches) > 1:
-                errors.append(f"{label} ({target}): multiple matching VMs. Use an explicit "
+                errors.append(f"{app} ({target}): multiple matching VMs. Use an explicit "
                               "[jump-hosts] key in the fourth environment field.")
             elif matches:
                 sub, vm = next(iter(matches.values()))
                 labels = grouped.setdefault((target, sub, vm["id"]), ([], vm))[0]
-                labels.append(label)
+                labels.append(app)
             elif found_vm:
-                errors.append(f"{label}: IP {target} does not match the public or private IP "
+                errors.append(f"{app}: target {target} does not match the key or IP "
                               "of the configured VM(s). Check config.ini or use a jump host key.")
     rows = [(", ".join(labels), target, sub, vm)
             for (target, sub, _), (labels, vm) in grouped.items()]
