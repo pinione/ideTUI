@@ -19,6 +19,7 @@ from collections import defaultdict
 import kube
 
 CONFIG_FILE = "config.ini"
+FORWARD_AGENT = False
 BASE_DIR = os.path.expanduser("~/env_repos")  # Base directory for repositories
 
 class DesktopPort:
@@ -46,7 +47,13 @@ def load_config():
     """
     config = configparser.ConfigParser(interpolation=None)
     config.read(CONFIG_FILE)
+    global FORWARD_AGENT
     warnings = []
+    try:
+        FORWARD_AGENT = config.getboolean("ssh", "forward_agent", fallback=False)
+    except ValueError:
+        FORWARD_AGENT = False
+        warnings.append("Invalid [ssh] forward_agent. Use true or false. Agent forwarding was not requested.")
     environments = defaultdict(list)
     if "environments" in config:
         for key, value in config["environments"].items():
@@ -744,8 +751,15 @@ def kubectl_command(context, namespace, *args):
     return shlex.join(command)
 
 
+def azure_ssh_options(*args):
+    """Pass OpenSSH arguments after a single Azure CLI separator."""
+    options = ["-A"] if FORWARD_AGENT else []
+    options.extend(args)
+    return ["--", *options] if options else []
+
+
 def run_kubectl(host, context, namespace, *args):
-    return run_az("ssh", "vm", "--ip", host, "--", kubectl_command(context, namespace, *args))
+    return run_az("ssh", "vm", "--ip", host, *azure_ssh_options(kubectl_command(context, namespace, *args)))
 
 
 def format_events(output):
@@ -775,7 +789,7 @@ def health_report(host, context, namespace):
     for name, args in kube.HEALTH_READS.items():
         cmd = kubectl_command(context, namespace, *args)
         parts.append(f"{cmd} 2>&1; printf '\\n__END_{name}__%s\\n' \"$?\"")
-    output = run_az("ssh", "vm", "--ip", host, "--", "; ".join(parts))
+    output = run_az("ssh", "vm", "--ip", host, *azure_ssh_options("; ".join(parts)))
     data, errors = {}, []
     for name in kube.HEALTH_READS:
         block, marker, output = output.partition(f"__END_{name}__")
@@ -798,7 +812,7 @@ def kubernetes_action(stdscr, action, host, context, namespace):
 
     def stream(*args):
         cmd = kubectl_command(context, namespace, *args)
-        interactive_session(stdscr, ["az", "ssh", "vm", "--ip", host, "--", "-tt", cmd])
+        interactive_session(stdscr, ["az", "ssh", "vm", "--ip", host, *azure_ssh_options("-tt", cmd)])
 
     def view(title, loader):
         display_text(stdscr, title, loader(), reload_view=loader, auto_seconds=5 if action == "rollout status" else 0)
@@ -1040,9 +1054,10 @@ def login_menu(stdscr, title, environments, jump_hosts):
     try:
         if database:
             azure, target = database_route(environment, host, jump_hosts, client, config=config)
-            command = [*azure, "--", "-tt", shlex.join(["exec", "ssh", "-tt", target])]
+            remote = shlex.join(["exec", "ssh", "-tt", target])
+            command = [*azure, *azure_ssh_options("-tt", remote)]
         else:
-            command = azure_login_command(host, jump_hosts)
+            command = [*azure_login_command(host, jump_hosts), *azure_ssh_options()]
     except RuntimeError as exc:
         display_text(stdscr, title, str(exc))
         return
@@ -1170,7 +1185,7 @@ def database_session(route, command):
               + shlex.join([DB_TOOLS_SCRIPT, "db-session", db_host, *args]))
     remote = (f'echo "[1/2] Azure: {identity} | SSH to {target}"; '
               + prefix + shlex.join(["ssh", "-tt", target, client]))
-    return [*azure, "--", "-tt", remote]
+    return [*azure, *azure_ssh_options("-tt", remote)]
 
 
 def database_menu(stdscr, environment, environment_host, jump_hosts, entries):

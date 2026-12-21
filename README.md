@@ -216,3 +216,22 @@ orders = https://shared.example.org
 When you select the `orders` namespace, **shared GUI** appears beside **GUI**
 and opens the configured link directly in your default browser. The same link
 applies across environments with that namespace, regardless of FQDN_WHITELIST.
+
+### SSH agent forwarding
+
+To let SSH on the Azure jump host authenticate to DB tools using your local
+agent, add the following to config.ini and restart the app.
+
+```ini
+[ssh]
+forward_agent = true
+```
+
+This adds `-A` to every Azure SSH session, including Kubernetes commands.
+Only enable it if you trust all Azure jump hosts. Users with access to the
+forwarded agent socket can use your keys for authentication during the session.
+The app does not request further forwarding to the DB tools host.
+
+Run `ssh-add -l` locally and on the Azure jump host to check the available
+keys. The app must inherit SSH_AUTH_SOCK and the SSH server must allow
+forwarding. With false or no setting, the app leaves OpenSSH defaults unchanged.
