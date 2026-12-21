@@ -415,13 +415,33 @@ def gui_menu(stdscr, repo_dir, namespace):
                              include_back=True, search_enabled=True)
         if host == "Go Back":
             return
-        url = "https://" + host
+        open_gui_url(stdscr, "https://" + host)
+
+
+def open_gui_url(stdscr, url):
+    try:
+        if webbrowser.open_new_tab(url):
+            return
+    except (webbrowser.Error, OSError):
+        pass
+    display_text(stdscr, "Browser unavailable", f"Could not open the default browser. Open {url} manually.")
+
+
+def load_shared_ui():
+    config = configparser.ConfigParser(interpolation=None)
+    config.read(CONFIG_FILE)
+    links = {}
+    if "shared-ui" not in config:
+        return links
+    for namespace, url in config["shared-ui"].items():
         try:
-            if webbrowser.open_new_tab(url):
-                continue
-        except (webbrowser.Error, OSError):
-            pass
-        display_text(stdscr, "Browser unavailable", f"Could not open the default browser. Open {url} manually.")
+            parts = urlsplit(url)
+            if (parts.scheme == "https" and parts.hostname and parts.username is None
+                    and not any(c.isspace() for c in url)):
+                links[namespace] = url
+        except ValueError:
+            continue
+    return links
 
 
 def deployment_mysql_entries(repo_dir, namespace):
@@ -1312,6 +1332,7 @@ def main(stdscr):
     try:
         environments, warnings = load_config()
         jump_hosts = load_jump_hosts()
+        shared_ui = load_shared_ui()
     except (configparser.Error, UnicodeError) as exc:
         line = getattr(exc, "lineno", None)
         display_text(stdscr, "Configuration error",
@@ -1392,10 +1413,14 @@ def main(stdscr):
                         break
                     namespace_state(selected_main, selected_env_type, selected_namespace)
                     ACTIVE_SCOPE = (selected_main, selected_env_type, selected_namespace, context)
+                options = ["kubernetes", "databases", "GUI"]
+                shared_url = shared_ui.get(selected_namespace)
+                if shared_url:
+                    options.append("shared GUI")
                 selected_option = select_option(
                     stdscr,
                     "select an option",
-                    ["kubernetes", "databases", "GUI"],
+                    options,
                     str,
                     include_back=True
                 )
@@ -1408,6 +1433,8 @@ def main(stdscr):
                                     selected_namespace, repo_dir, jump_hosts)
                 elif selected_option == "GUI":
                     gui_menu(stdscr, repo_dir, selected_namespace)
+                elif selected_option == "shared GUI":
+                    open_gui_url(stdscr, shared_url)
                 elif selected_option == "databases":
                     conf_path = find_application_conf(repo_dir, selected_namespace)
                     smdp_path = find_smdp_yaml(repo_dir, selected_namespace)

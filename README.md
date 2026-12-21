@@ -163,3 +163,16 @@ env:
 
 The list is searchable and deduplicated. Use DNS hostnames without schemes,
 ports, wildcards or paths. The scanner does not resolve valueFrom or render templates.
+
+### Shared GUI
+
+Add an HTTPS link per namespace to config.ini.
+
+```ini
+[shared-ui]
+orders = https://shared.example.org
+```
+
+When you select the `orders` namespace, **shared GUI** appears beside **GUI**
+and opens the configured link directly in your default browser. The same link
+applies across environments with that namespace, regardless of FQDN_WHITELIST.
