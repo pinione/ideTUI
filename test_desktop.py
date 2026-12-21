@@ -87,3 +87,12 @@ class DesktopTests(unittest.TestCase):
         search.emit("activate")
         buf = self.widgets(self.desktop.Gtk.TextView)[0].get_buffer()
         self.assertEqual(buf.get_text(*buf.get_selection_bounds(), False), "second")
+
+    def test_application_links_tile(self):
+        rows = [(name, name) for name in ("kubernetes", "databases", "GUI")]
+        self.ui.menu("select an option", rows, True, None)
+        tiles = self.widgets(self.desktop.Gtk.Button)
+        self.assertEqual(len(tiles), 3)
+        next(tile for tile in tiles if any(isinstance(child, self.desktop.Gtk.Label)
+             and child.get_text() == "GUI" for child in tile.get_child())).clicked()
+        self.ui.finish.assert_called_once_with("GUI")
