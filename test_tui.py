@@ -545,6 +545,28 @@ class EventTests(unittest.TestCase):
 
 
 class GuiDomainTests(unittest.TestCase):
+    @patch("tui.curses")
+    @patch("tui.show_progress")
+    @patch("tui.clone_or_pull_repo", return_value="repo")
+    @patch("tui.find_kubernetes_namespaces", return_value=["dev", "prod"])
+    @patch("tui.namespace_state")
+    @patch("tui.webbrowser.open_new_tab")
+    @patch("tui.select_option")
+    def test_shared_gui_by_namespace(self, select, browser, *_):
+        select.side_effect = ["App", ("dev", "repo", "jump", None), "dev", "shared GUI",
+                              "Go Back", "prod", "Go Back", "Go Back", "Exit"]
+        with tempfile.TemporaryDirectory() as repo:
+            path = Path(repo, "config.ini")
+            path.write_text("[environments]\nenv1 = App, dev, repo, jump\n"
+                            "[shared-ui]\ndev = https://shared.example.org\n")
+            with patch.object(tui, "CONFIG_FILE", str(path)):
+                tui.main(tui.curses.window)
+        menus = [c.args[2] for c in select.call_args_list if c.args[1] == "select an option"]
+        self.assertEqual(menus[0][-2:], ["GUI", "shared GUI"])
+        self.assertNotIn("shared GUI", menus[-1])
+        browser.assert_called_once_with("https://shared.example.org")
+
+
     def test_scoped_deployments(self):
         with tempfile.TemporaryDirectory() as repo:
             folder = Path(repo, "dev")
