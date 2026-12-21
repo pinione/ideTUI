@@ -58,7 +58,7 @@ def load_config():
 def load_jump_hosts():
     """
     Loads the [jump-hosts] section.
-    Each jump host is defined with: subscription, resourcegroup, vm name, localization, description.
+    Each jump host is defined with: subscription, resourcegroup, vm name, region, optional environment.
     Returns a dictionary mapping jump host key to a tuple.
     """
     config = configparser.ConfigParser(interpolation=None)
@@ -68,8 +68,8 @@ def load_jump_hosts():
         for key, value in config["jump-hosts"].items():
             parts = [p.strip() for p in value.split(",")]
             if len(parts) >= 5:
-                subscription, resourcegroup, vm_name, localization, description = parts[:5]
-                jump_hosts[key] = (subscription, resourcegroup, vm_name, localization, description)
+                subscription, resourcegroup, vm_name, localization, environment = parts[:5]
+                jump_hosts[key] = (subscription, resourcegroup, vm_name, localization, environment)
             elif len(parts) >= 4:
                 subscription, resourcegroup, vm_name, localization = parts[:4]
                 jump_hosts[key] = (subscription, resourcegroup, vm_name, localization, "")
@@ -568,46 +568,66 @@ def vm_ips(vm):
             for ip in (vm.get(field) or "").split(",") if ip.strip()}
 
 
+def environment_key(value):
+    return re.sub(r"[\s/_-]+", " ", value.strip().casefold())
+
+
 def jumphost_inventory(environments, jump_hosts):
-    """Look up configured VMs and scan each subscription only once for direct IPs."""
-    targets = defaultdict(list)
-    for name, entries in environments.items():
-        for kind, _, target, _ in entries:
-            targets[target.rsplit("@", 1)[-1].lower()].append(f"{name} / {kind}")
+    """Match environment labels locally, then query only configured VM identities."""
+    by_environment = defaultdict(list)
+    for key, (_, _, _, _, environment) in jump_hosts.items():
+        if environment:
+            by_environment[environment_key(environment)].append(key)
 
-    rows, errors, by_ip = [], [], defaultdict(list)
-    if targets.keys() - jump_hosts.keys():
-        subscriptions = json.loads(run_az("account", "list", "--query",
-                                          "[?state=='Enabled'].{id:id,name:name}", "-o", "json"))
-        if not subscriptions:
-            raise RuntimeError("No enabled Azure subscriptions. Run az login.")
-        for sub in subscriptions:
-            try:
-                machines = json.loads(run_az("vm", "list", "--show-details", "--subscription",
-                                             sub["id"], "--query", "[]." + VM_FIELDS, "-o", "json"))
-                for vm in machines:
-                    for ip in vm_ips(vm):
-                        if ip in targets:
-                            by_ip[ip].append((sub["name"], vm))
-            except (RuntimeError, ValueError) as exc:
-                errors.append(f"{sub['name']}: {exc}")
-
-    for target, labels in targets.items():
-        label = ", ".join(labels)
-        if target in jump_hosts:
-            sub, group, name, _, _ = jump_hosts[target]
-            try:
-                vm = vm_details("--subscription", sub, "--resource-group", group, "--name", name)
-                matches = [(sub, vm)]
-            except (RuntimeError, ValueError) as exc:
-                errors.append(f"{label}: {exc}")
+    cache, grouped, errors = {}, {}, []
+    for app, entries in environments.items():
+        for kind, _, raw_target, _ in entries:
+            target = raw_target.rsplit("@", 1)[-1].lower()
+            label = f"{app} / {kind}"
+            named = target in jump_hosts
+            if named:
+                candidates = [target]
+            else:
+                candidates = by_environment.get(environment_key(label))
+                if not candidates:
+                    candidates = (by_environment[environment_key(app)] +
+                                  by_environment[environment_key(kind)])
+            if not candidates:
+                errors.append(f"{label} ({target}): no matching [jump-hosts] entry. "
+                              f"Set its fifth field to {app} {kind}.")
                 continue
-        else:
-            matches = by_ip[target]
-        if not matches:
-            errors.append(f"{label}: no VM found for {target} in accessible subscriptions.")
-        for sub, vm in matches:
-            rows.append((label, target, sub, vm))
+
+            matches = {}
+            found_vm = False
+            for key in candidates:
+                sub, group, name, _, _ = jump_hosts[key]
+                identity = (sub.casefold(), group.casefold(), name.casefold())
+                if identity not in cache:
+                    try:
+                        cache[identity] = vm_details("--subscription", sub, "--resource-group", group,
+                                                     "--name", name)
+                    except (RuntimeError, ValueError) as exc:
+                        errors.append(f"{key} ({sub}/{group}/{name}): {exc}")
+                        cache[identity] = None
+                vm = cache[identity]
+                if not vm:
+                    continue
+                found_vm = True
+                if named or target in vm_ips(vm):
+                    matches[vm["id"]] = (sub, vm)
+
+            if len(matches) > 1:
+                errors.append(f"{label} ({target}): multiple matching VMs. Use an explicit "
+                              "[jump-hosts] key in the fourth environment field.")
+            elif matches:
+                sub, vm = next(iter(matches.values()))
+                labels = grouped.setdefault((target, sub, vm["id"]), ([], vm))[0]
+                labels.append(label)
+            elif found_vm:
+                errors.append(f"{label}: IP {target} does not match the public or private IP "
+                              "of the configured VM(s). Check config.ini or use a jump host key.")
+    rows = [(", ".join(labels), target, sub, vm)
+            for (target, sub, _), (labels, vm) in grouped.items()]
     return rows, errors
 
 
@@ -615,8 +635,8 @@ def vm_label(row):
     if isinstance(row, str):
         return row
     label, target, sub, vm = row
-    return (f"{vm.get('state') or 'Unknown'} | {vm['name']} | {sub} / {vm['group']} "
-            f"| {target} | {label}")
+    return (f"{vm.get('state') or 'Unknown'} | {label} | {target} | {vm['name']} "
+            f"| {sub} / {vm['group']}")
 
 
 def vm_actions(vm):

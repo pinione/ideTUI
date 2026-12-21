@@ -70,12 +70,26 @@ out of config.ini.
 
 ## Jump host power status
 
-Open **jumphost status** after Azure login. The fourth field in each
-`[environments]` entry can be an IP, `user@IP`, or a `[jump-hosts]` key.
-IP lookup checks public and private addresses across enabled subscriptions.
-Named hosts are queried directly. If several VMs share an IP, check the
-subscription and resource group before selecting one. **Lookup problems**
-lists unmatched hosts and subscription errors.
+Open **jumphost status** after Azure login. For IP or user@IP entries the
+fifth field in [jump-hosts] associates an environment with an Azure VM.
+
+```ini
+[environments]
+env1 = MyApp, prod, https://github.com/example/repo.git, 10.0.0.11
+
+[jump-hosts]
+jump1 = subscription, resourceGroup, vmName, francecentral, MyApp prod
+```
+
+A full application and type match takes priority. The application name alone
+or the type alone (e.g. prod) can also identify candidates. Matching ignores
+case and treats spaces, slashes, underscores and hyphens as separators.
+An explicit jump host key in [environments] takes precedence over label matching.
+
+The status menu queries each candidate once with az vm show and checks the
+configured IP against its private and public addresses. It never enumerates
+subscriptions or all VMs. Missing, ambiguous or mismatched mappings appear in
+**Lookup problems**. Use explicit keys for overlapping private networks.
 
 Select a VM to refresh its status or choose **Start VM** for stopped or
 deallocated machines. Confirm the VM before starting it. The menu waits for
