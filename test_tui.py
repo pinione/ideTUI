@@ -567,6 +567,22 @@ class EventTests(unittest.TestCase):
 
 class GuiDomainTests(unittest.TestCase):
     @patch("tui.curses")
+    @patch("tui.webbrowser.open_new_tab")
+    @patch("tui.select_option", side_effect=["Grafana", "Team A", "PROD", "Go Back", "Exit"])
+    def test_grafana_links(self, select, browser, curses):
+        with tempfile.TemporaryDirectory() as repo:
+            path = Path(repo, "config.ini")
+            path.write_text("[environments]\n[grafana]\nTeam A = https://demo.example.org/d/a?var=x%20y\n"
+                            "PROD = http://localhost:3000\ninvalid = file:///tmp/a\n")
+            with patch.object(tui, "CONFIG_FILE", str(path)):
+                tui.main(curses.window)
+        self.assertIn("Grafana", select.call_args_list[0].args[2])
+        self.assertEqual(select.call_args_list[1].args[2], ["Team A", "PROD"])
+        self.assertEqual([call.args[0] for call in browser.call_args_list],
+                         ["https://demo.example.org/d/a?var=x%20y", "http://localhost:3000"])
+
+
+    @patch("tui.curses")
     @patch("tui.show_progress")
     @patch("tui.clone_or_pull_repo", return_value="repo")
     @patch("tui.find_kubernetes_namespaces", return_value=["dev", "prod"])
