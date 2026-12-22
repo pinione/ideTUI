@@ -246,3 +246,17 @@ Choose Grafana from the main menu to search by name and open a site or dashboard
 PREPROD = https://grafana-preprod.example.org
 PROD = https://grafana-prod.example.org
 ```
+
+### Confluence search
+
+Search your Confluence site once in a browser. Copy the HTTPS results URL into
+config.ini and replace the search term with `{namespace}`. For example:
+
+```ini
+[confluence]
+search_url = https://your-team.atlassian.net/wiki/search?text={namespace}
+```
+
+Restart ideTUI and choose Confluence in the namespace menu. The default browser
+opens the search using the selected namespace and your existing browser login.
+The option stays hidden without a valid HTTPS template containing `{namespace}`.
