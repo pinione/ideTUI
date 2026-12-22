@@ -88,6 +88,13 @@ class DesktopTests(unittest.TestCase):
         buf = self.widgets(self.desktop.Gtk.TextView)[0].get_buffer()
         self.assertEqual(buf.get_text(*buf.get_selection_bounds(), False), "second")
 
+    def test_confluence_tile(self):
+        rows = [(name, name) for name in ("kubernetes", "databases", "GUI", "shared GUI", "Confluence")]
+        self.ui.menu("select an option", rows, True, None)
+        grid = self.widgets(self.desktop.Gtk.Button)[0].get_parent()
+        grid.get_child_at(0, 2).clicked()
+        self.ui.finish.assert_called_once_with("Confluence")
+
     def test_shared_gui_tile(self):
         rows = [(name, name) for name in ("kubernetes", "databases", "GUI", "shared GUI")]
         self.ui.menu("select an option", rows, True, None)
