@@ -2,6 +2,61 @@
 
 [Operator Guide (PDF)](output/pdf/ideTUI-Operator-Guide.pdf) · [Editable guide (Markdown)](docs/operator-guide.md)
 
+## Terminal mode (default)
+
+Both interfaces are available on `main`. On Debian or Ubuntu, install the
+terminal dependencies and run from the project root. For a new installation,
+edit the local config.ini with your environment details before launching.
+
+```bash
+sudo apt install git python3 python3-yaml
+cp -n config.example.ini config.ini
+python3 tui.py
+```
+
+The terminal interface works without a graphical session, GTK or VTE.
+Azure operations also require Azure CLI and its SSH extension.
+
+## Linux desktop mode
+
+Run from the repository root in a Linux graphical session. Both modes use
+the same config.ini, repositories, Azure login, SSH routes and kubectl commands.
+The desktop window uses GTK 3 and an embedded VTE terminal. No web server is required.
+
+On Ubuntu or Debian with the system Python:
+
+```bash
+sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 python3-yaml
+/usr/bin/python3 tui.py -gui
+```
+
+If your virtual environment cannot import gi, use the system Python above or
+create a separate environment with access to the installed system packages:
+
+```bash
+/usr/bin/python3 -m venv --system-site-packages ~/.venvs/idetui-gui
+~/.venvs/idetui-gui/bin/python tui.py --gui
+```
+
+Run `python3 tui.py` without flags for the original curses UI. GTK and VTE are
+optional in this mode. The operator guide describes the shared workflows and
+terminal shortcuts. Desktop controls differ:
+
+- Choose Applications, a jump host action or Azure sign-in in the sidebar.
+  Reload rereads config.ini. Use Back or Esc to return from a submenu.
+- Filter lists by typing and press Enter to use the selected entry.
+  In results, search with Enter and choose an automatic refresh interval or Refresh.
+- In the embedded terminal, Ctrl+Shift+C and Ctrl+Shift+V copy and paste.
+  Use Ctrl+C to stop a live stream or type exit to leave a shell, then click Return.
+  Disconnect can interrupt a running session.
+- Review cluster changes and VM starts before confirming. Desktop mode also
+  asks before sending the JIT request. Database command previews contain passwords.
+
+The following dashboard uses sample data. To exercise the GTK tests without
+a desktop, install Xvfb and run `xvfb-run -a python3 -B -m unittest`.
+
+![Linux desktop with sample namespace health data](docs/linux-desktop.png)
+
 ## Local configuration
 
 For a new checkout, run `cp -n config.example.ini config.ini` in the project
