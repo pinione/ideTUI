@@ -15,6 +15,7 @@ from gi.repository import Gdk, GLib, Gtk, Pango, Vte
 
 NAV = [
     ("home", "Applications", "view-grid-symbolic"),
+    ("Grafana", "Grafana", "web-browser-symbolic"),
     ("jumphost", "Jump hosts", "utilities-terminal-symbolic"),
     ("jumphost DB", "Database hosts", "drive-harddisk-symbolic"),
     ("jumphost status", "VM status", "computer-symbolic"),
