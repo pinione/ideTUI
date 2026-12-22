@@ -9,7 +9,7 @@ import subprocess
 import re
 import yaml  # Requires PyYAML installed
 import shlex
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 import json
 import textwrap
 from collections import defaultdict
@@ -1351,6 +1351,7 @@ def main(stdscr):
         environments, warnings = load_config()
         jump_hosts = load_jump_hosts()
         shared_ui = load_web_links("shared-ui")
+        confluence = load_web_links("confluence").get("search_url", "")
         grafana = load_web_links("grafana", ("https", "http"))
     except (configparser.Error, UnicodeError) as exc:
         line = getattr(exc, "lineno", None)
@@ -1448,6 +1449,8 @@ def main(stdscr):
                 shared_url = shared_ui.get(selected_namespace)
                 if shared_url:
                     options.append("shared GUI")
+                if "{namespace}" in confluence:
+                    options.append("Confluence")
                 selected_option = select_option(
                     stdscr,
                     "select an option",
@@ -1464,6 +1467,9 @@ def main(stdscr):
                                     selected_namespace, repo_dir, jump_hosts)
                 elif selected_option == "GUI":
                     gui_menu(stdscr, repo_dir, selected_namespace)
+                elif selected_option == "Confluence":
+                    url = confluence.replace("{namespace}", quote(selected_namespace, safe=""))
+                    open_gui_url(stdscr, url)
                 elif selected_option == "shared GUI":
                     open_gui_url(stdscr, shared_url)
                 elif selected_option == "databases":

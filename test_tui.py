@@ -589,6 +589,27 @@ class GuiDomainTests(unittest.TestCase):
     @patch("tui.namespace_state")
     @patch("tui.webbrowser.open_new_tab")
     @patch("tui.select_option")
+    def test_confluence_search(self, select, browser, *_):
+        select.side_effect = ["App", ("dev", "repo", "jump", None), "orders-api", "Confluence",
+                              "Go Back", "prod", "Confluence", "Go Back", "Go Back", "Exit"]
+        with tempfile.TemporaryDirectory() as repo:
+            path = Path(repo, "config.ini")
+            path.write_text("[environments]\nenv1 = App, dev, repo, jump\n"
+                            "[confluence]\nsearch_url = https://example.org/wiki/search?text={namespace}\n")
+            with patch.object(tui, "CONFIG_FILE", str(path)):
+                tui.main(tui.curses.window)
+        self.assertIn("Confluence", select.call_args_list[3].args[2])
+        self.assertEqual([call.args[0] for call in browser.call_args_list],
+                         ["https://example.org/wiki/search?text=orders-api",
+                          "https://example.org/wiki/search?text=prod"])
+
+    @patch("tui.curses")
+    @patch("tui.show_progress")
+    @patch("tui.clone_or_pull_repo", return_value="repo")
+    @patch("tui.find_kubernetes_namespaces", return_value=["dev", "prod"])
+    @patch("tui.namespace_state")
+    @patch("tui.webbrowser.open_new_tab")
+    @patch("tui.select_option")
     def test_shared_gui_by_namespace(self, select, browser, *_):
         select.side_effect = ["App", ("dev", "repo", "jump", None), "dev", "shared GUI",
                               "Go Back", "prod", "Go Back", "Go Back", "Exit"]
@@ -601,6 +622,7 @@ class GuiDomainTests(unittest.TestCase):
         menus = [c.args[2] for c in select.call_args_list if c.args[1] == "select an option"]
         self.assertEqual(menus[0][-2:], ["GUI", "shared GUI"])
         self.assertNotIn("shared GUI", menus[-1])
+        self.assertNotIn("Confluence", menus[-1])
         browser.assert_called_once_with("https://shared.example.org")
 
 
