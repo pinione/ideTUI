@@ -235,3 +235,14 @@ The app does not request further forwarding to the DB tools host.
 Run `ssh-add -l` locally and on the Azure jump host to check the available
 keys. The app must inherit SSH_AUTH_SOCK and the SSH server must allow
 forwarding. With false or no setting, the app leaves OpenSSH defaults unchanged.
+
+### Grafana
+
+Choose Grafana from the main menu to search by name and open a site or dashboard in the default browser. Add one HTTP or HTTPS URL per name in config.ini.
+
+```ini
+
+[grafana]
+PREPROD = https://grafana-preprod.example.org
+PROD = https://grafana-prod.example.org
+```

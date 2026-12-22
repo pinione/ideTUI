@@ -442,18 +442,21 @@ def open_gui_url(stdscr, url):
     display_text(stdscr, "Browser unavailable", f"Could not open the default browser. Open {url} manually.")
 
 
-def load_shared_ui():
+def load_web_links(section, schemes=("https",)):
     config = configparser.ConfigParser(interpolation=None)
+    if section == "grafana":
+        config.optionxform = str
     config.read(CONFIG_FILE)
     links = {}
-    if "shared-ui" not in config:
+    if section not in config:
         return links
-    for namespace, url in config["shared-ui"].items():
+    for name, url in config[section].items():
         try:
             parts = urlsplit(url)
-            if (parts.scheme == "https" and parts.hostname and parts.username is None
+            if (parts.scheme in schemes and parts.hostname and parts.username is None
                     and not any(c.isspace() for c in url)):
-                links[namespace] = url
+                _ = parts.port  # Reject malformed ports before opening the browser.
+                links[name] = url
         except ValueError:
             continue
     return links
@@ -1376,7 +1379,8 @@ def application(stdscr):
     try:
         environments, warnings = load_config()
         jump_hosts = load_jump_hosts()
-        shared_ui = load_shared_ui()
+        shared_ui = load_web_links("shared-ui")
+        grafana = load_web_links("grafana", ("https", "http"))
     except (configparser.Error, UnicodeError) as exc:
         line = getattr(exc, "lineno", None)
         display_text(stdscr, "Configuration error",
@@ -1389,7 +1393,7 @@ def application(stdscr):
         stdscr.environments = environments
     env_list = list(environments.keys())
     divider = "--------------------"
-    main_menu = env_list + [divider, "jumphost", "jumphost DB", "jumphost status", "jumphost jit",
+    main_menu = env_list + [divider, "Grafana", "jumphost", "jumphost DB", "jumphost status", "jumphost jit",
                             "az login", "az account list"]
 
     while True:
@@ -1398,6 +1402,18 @@ def application(stdscr):
             return
         elif selected_main in ("jumphost", "jumphost DB"):
             login_menu(stdscr, selected_main, environments, jump_hosts)
+            continue
+        elif selected_main == "Grafana":
+            if not grafana:
+                display_text(stdscr, "Grafana", "No valid Grafana links. Example for config.ini:\n"
+                             "[grafana]\nPREPROD = https://grafana.example.org")
+                continue
+            while True:
+                name = select_option(stdscr, "Grafana", list(grafana), str,
+                                     include_back=True, search_enabled=True)
+                if name == "Go Back":
+                    break
+                open_gui_url(stdscr, grafana[name])
             continue
         elif selected_main == "jumphost status":
             jumphost_status(stdscr, environments, jump_hosts)
